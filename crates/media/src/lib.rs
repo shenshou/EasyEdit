@@ -22,6 +22,7 @@ pub enum ProbeError {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ProbeResult {
+    #[serde(default)]
     pub streams: Vec<ProbeStream>,
     pub format: Option<ProbeFormat>,
 }
@@ -41,6 +42,7 @@ pub struct ProbeFormat {
     pub duration: Option<String>,
 }
 
+/// Runs the bundled FFprobe executable against a media file and parses its JSON response.
 pub fn probe(ffprobe_path: &Path, media_path: &Path) -> Result<ProbeResult, ProbeError> {
     if !ffprobe_path.is_file() {
         return Err(ProbeError::MissingExecutable(ffprobe_path.to_path_buf()));
@@ -48,6 +50,8 @@ pub fn probe(ffprobe_path: &Path, media_path: &Path) -> Result<ProbeResult, Prob
 
     let output = Command::new(ffprobe_path)
         .args([
+            "-hide_banner",
+            "-nostdin",
             "-v",
             "error",
             "-show_entries",
@@ -65,4 +69,42 @@ pub fn probe(ffprobe_path: &Path, media_path: &Path) -> Result<ProbeResult, Prob
     }
 
     Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_video_stream_and_format_metadata() {
+        let json = r#"{
+            "streams": [{
+                "codec_type": "video",
+                "codec_name": "h264",
+                "width": 1920,
+                "height": 1080,
+                "r_frame_rate": "30000/1001"
+            }],
+            "format": {
+                "format_name": "mov,mp4,m4a,3gp,3g2,mj2",
+                "duration": "12.500000"
+            }
+        }"#;
+
+        let result: ProbeResult = serde_json::from_str(json).unwrap();
+        assert_eq!(result.streams.len(), 1);
+        assert_eq!(result.streams[0].codec_name.as_deref(), Some("h264"));
+        assert_eq!(result.streams[0].width, Some(1920));
+        assert_eq!(
+            result.format.as_ref().and_then(|format| format.duration.as_deref()),
+            Some("12.500000")
+        );
+    }
+
+    #[test]
+    fn parses_empty_probe_response_without_streams() {
+        let result: ProbeResult = serde_json::from_str(r#"{"format": null}"#).unwrap();
+        assert!(result.streams.is_empty());
+        assert!(result.format.is_none());
+    }
 }

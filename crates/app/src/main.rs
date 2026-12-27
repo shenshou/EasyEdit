@@ -2,11 +2,15 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants},
     label::Label,
 };
+use gpui_kit::gpui_component::ActiveTheme;
 use gpui_kit::*;
 
+use easyedit_core::Project;
 use easyedit_portable::PortablePaths;
 
-struct EasyEditApp;
+struct EasyEditApp {
+    project: Project,
+}
 
 impl Render for EasyEditApp {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -24,7 +28,7 @@ impl Render for EasyEditApp {
                     .items_center()
                     .justify_between()
                     .child(Label::new("EasyEdit"))
-                    .child(Label::new("Rust · GPUI · FFmpeg")),
+                    .child(Label::new(self.project.name.clone())),
             )
             .child(
                 div()
@@ -105,7 +109,9 @@ fn main() {
     application().with_assets(assets::Assets).run(|cx| {
         init(cx);
         open_window(WindowOptions::default(), cx, |_, cx| {
-            cx.new(|_| EasyEditApp)
+            cx.new(|_| EasyEditApp {
+                project: Project::new("未命名项目"),
+            })
         })
         .detach_and_log_err(cx);
     });
