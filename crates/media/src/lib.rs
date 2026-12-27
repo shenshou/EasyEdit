@@ -96,7 +96,10 @@ mod tests {
         assert_eq!(result.streams[0].codec_name.as_deref(), Some("h264"));
         assert_eq!(result.streams[0].width, Some(1920));
         assert_eq!(
-            result.format.as_ref().and_then(|format| format.duration.as_deref()),
+            result
+                .format
+                .as_ref()
+                .and_then(|format| format.duration.as_deref()),
             Some("12.500000")
         );
     }
