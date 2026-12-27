@@ -1,7 +1,10 @@
 //! FFmpeg command-line integration boundary.
 //! The first milestone uses a colocated ffprobe executable; decoding and export are separate follow-ups.
 
-use std::{path::{Path, PathBuf}, process::Command};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use serde::Deserialize;
 
@@ -45,10 +48,12 @@ pub fn probe(ffprobe_path: &Path, media_path: &Path) -> Result<ProbeResult, Prob
 
     let output = Command::new(ffprobe_path)
         .args([
-            "-v", "error",
+            "-v",
+            "error",
             "-show_entries",
             "format=format_name,duration:stream=codec_type,codec_name,width,height,r_frame_rate",
-            "-of", "json",
+            "-of",
+            "json",
         ])
         .arg(media_path)
         .output()?;
