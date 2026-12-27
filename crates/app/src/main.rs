@@ -2,7 +2,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants},
     label::Label,
 };
-use gpui_kit::gpui_component::ActiveTheme;
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
 use easyedit_core::Project;
