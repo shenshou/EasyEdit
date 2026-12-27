@@ -2,4 +2,7 @@
 
 pub mod project;
 
-pub use project::{Clip, MediaAsset, MediaKind, Project, ProjectId, Track, TrackKind};
+pub use project::{
+    Clip, FrameRate, MediaAsset, MediaKind, MediaStream, MediaStreamKind, Project, ProjectId,
+    Track, TrackKind,
+};

@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants},
@@ -6,10 +8,142 @@ use gpui_kit::component::{
 use gpui_kit::*;
 
 use easyedit_core::Project;
+use easyedit_media::{ProbeCancellation, ProbeError, ProbeOptions, import_media_with_options};
 use easyedit_portable::PortablePaths;
 
 struct EasyEditApp {
     project: Project,
+    ffprobe_path: PathBuf,
+    import_status: String,
+    _import_task: Option<Task<()>>,
+    import_cancellation: Option<ProbeCancellation>,
+}
+
+impl EasyEditApp {
+    fn choose_media(&mut self, cx: &mut Context<Self>) {
+        if let Some(previous) = &self.import_cancellation {
+            previous.cancel();
+        }
+        self._import_task = None;
+
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("选择要导入的媒体文件".into()),
+        });
+        let ffprobe_path = self.ffprobe_path.clone();
+        let cancellation = ProbeCancellation::default();
+        let task_cancellation = cancellation.clone();
+        self.import_cancellation = Some(cancellation);
+
+        self.import_status = "等待选择媒体文件…".to_owned();
+        cx.notify();
+
+        self._import_task = Some(cx.spawn(async move |this, cx| {
+            let paths = match picker.await {
+                Ok(Ok(Some(paths))) => paths,
+                Ok(Ok(None)) => {
+                    let _ = this.update(cx, |view, cx| {
+                        view.import_cancellation = None;
+                        view.import_status = "已取消导入".to_owned();
+                        cx.notify();
+                    });
+                    return;
+                }
+                Ok(Err(error)) => {
+                    let _ = this.update(cx, |view, cx| {
+                        view.import_cancellation = None;
+                        view.import_status = format!("无法打开文件选择器：{error}");
+                        cx.notify();
+                    });
+                    return;
+                }
+                Err(_) => return,
+            };
+
+            if paths.is_empty() {
+                let _ = this.update(cx, |view, cx| {
+                    view.import_cancellation = None;
+                    view.import_status = "没有选择文件".to_owned();
+                    cx.notify();
+                });
+                return;
+            }
+
+            let worker_cancellation = task_cancellation.clone();
+            let results = cx
+                .background_spawn(async move {
+                    paths
+                        .into_iter()
+                        .map(|path| {
+                            let result = import_media_with_options(
+                                &ffprobe_path,
+                                &path,
+                                &ProbeOptions::default(),
+                                &worker_cancellation,
+                            )
+                            .map_err(|error: ProbeError| error.to_string());
+                            (path, result)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+
+            let _ = this.update(cx, |view, cx| {
+                let mut added = 0usize;
+                let mut duplicates = 0usize;
+                let mut failures = Vec::new();
+
+                for (path, result) in results {
+                    match result {
+                        Ok(asset) => {
+                            let previous_count = view.project.media.len();
+                            view.project.add_media(asset);
+                            if view.project.media.len() > previous_count {
+                                added += 1;
+                            } else {
+                                duplicates += 1;
+                            }
+                        }
+                        Err(error) => failures.push(format!(
+                            "{}：{}",
+                            path.file_name()
+                                .map(|name| name.to_string_lossy())
+                                .unwrap_or_else(|| path.as_os_str().to_string_lossy()),
+                            error
+                        )),
+                    }
+                }
+
+                let cancelled = task_cancellation.is_cancelled();
+                view.import_cancellation = None;
+                view.import_status = format!(
+                    "{}：新增 {added} 个，重复 {duplicates} 个，失败 {} 个。{}",
+                    if cancelled { "导入已取消" } else { "导入完成" },
+                    failures.len(),
+                    failures.first().map(|error| format!(" 首个错误：{error}")).unwrap_or_default()
+                );
+                cx.notify();
+            });
+        }));
+    }
+
+    fn cancel_import(&mut self, cx: &mut Context<Self>) {
+        if let Some(cancellation) = &self.import_cancellation {
+            cancellation.cancel();
+            self.import_status = "正在取消媒体探测…".to_owned();
+            cx.notify();
+        }
+    }
+}
+
+impl Drop for EasyEditApp {
+    fn drop(&mut self) {
+        if let Some(cancellation) = &self.import_cancellation {
+            cancellation.cancel();
+        }
+    }
 }
 
 impl Render for EasyEditApp {
@@ -45,7 +179,42 @@ impl Render for EasyEditApp {
                             .rounded_md()
                             .bg(cx.theme().secondary)
                             .child(Label::new("素材库"))
-                            .child(Label::new("导入媒体后，素材将在这里显示。")),
+                            .child(
+                                Button::new("import-media")
+                                    .primary()
+                                    .label("导入媒体")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.choose_media(cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("cancel-import")
+                                    .label("取消导入")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.cancel_import(cx);
+                                    })),
+                            )
+                            .child(Label::new(format!(
+                                "已导入 {} 个素材",
+                                self.project.media.len()
+                            )))
+                            .child(Label::new(self.import_status.clone()))
+                            .child(Label::new("媒体探测在后台执行，不会阻塞界面。"))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .children(self.project.media.iter().take(20).map(|asset| {
+                                        Label::new(format!("{} · {:?}", asset.display_name, asset.kind))
+                                    })),
+                            )
+                            .when(self.project.media.len() > 20, |element| {
+                                element.child(Label::new(format!(
+                                    "还有 {} 个素材未显示",
+                                    self.project.media.len() - 20
+                                )))
+                            }),
                     )
                     .child(
                         div()
@@ -106,11 +275,22 @@ fn main() {
         std::process::exit(1);
     });
 
+    let ffprobe_name = if cfg!(windows) {
+        "ffprobe.exe"
+    } else {
+        "ffprobe"
+    };
+    let ffprobe_path = portable_paths.bin().join(ffprobe_name);
+
     application().with_assets(assets::Assets).run(|cx| {
         init(cx);
         open_window(WindowOptions::default(), cx, |_, cx| {
             cx.new(|_| EasyEditApp {
                 project: Project::new("未命名项目"),
+                ffprobe_path,
+                import_status: "尚未导入媒体".to_owned(),
+                _import_task: None,
+                import_cancellation: None,
             })
         })
         .detach_and_log_err(cx);

@@ -44,6 +44,10 @@ impl PortablePaths {
         &self.root
     }
 
+    pub fn bin(&self) -> PathBuf {
+        self.root.join("bin")
+    }
+
     pub fn config(&self) -> PathBuf {
         self.root.join("config")
     }
@@ -67,6 +71,7 @@ impl PortablePaths {
     /// Creates only application-owned directories inside the portable root.
     pub fn initialize(&self) -> Result<(), PortableError> {
         for path in [
+            self.bin(),
             self.config(),
             self.projects(),
             self.logs(),
@@ -102,6 +107,7 @@ mod tests {
 
         paths.initialize().unwrap();
 
+        assert!(paths.bin().is_dir());
         assert!(paths.config().is_dir());
         assert!(paths.projects().is_dir());
         assert!(paths.logs().is_dir());

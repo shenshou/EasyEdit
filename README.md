@@ -30,3 +30,13 @@ cargo run -p easyedit-app
 ```
 
 GPUI Kit 官方安装说明：https://gpui-kit.com/docs/installation/
+
+
+## 媒体运行文件
+
+开发版与便携目录约定将 FFmpeg 工具放在应用目录的 `bin/` 中。Windows 运行时使用：
+
+- `bin/ffprobe.exe`：媒体信息探测（当前媒体导入模块使用）。
+- `bin/ffmpeg.exe`：后续解码、剪切与导出模块使用。
+
+当前仓库尚未分发这两个二进制文件；缺少 FFprobe 时，导入操作会显示明确错误，不会尝试调用系统 PATH 中的 FFmpeg。

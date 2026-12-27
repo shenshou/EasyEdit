@@ -12,4 +12,5 @@ path = "src/main.rs"
 [dependencies]
 gpui-kit = "=1.1.0"
 easyedit-core = { path = "../core" }
+easyedit-media = { path = "../media" }
 easyedit-portable = { path = "../portable" }
