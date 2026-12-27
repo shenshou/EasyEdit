@@ -1,9 +1,0 @@
-/target/
-/dist/
-/cache/
-/temp/
-/logs/
-*.user
-*.suo
-.DS_Store
-Thumbs.db
