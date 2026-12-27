@@ -1,5 +1,10 @@
-use gpui_kit::component::{button::{Button, ButtonVariants}, label::Label};
+use gpui_kit::component::{
+    button::{Button, ButtonVariants},
+    label::Label,
+};
 use gpui_kit::*;
+
+use easyedit_portable::PortablePaths;
 
 struct EasyEditApp;
 
@@ -18,7 +23,7 @@ impl Render for EasyEditApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(Label::new("EasyEdit").size(2))
+                    .child(Label::new("EasyEdit"))
                     .child(Label::new("Rust · GPUI · FFmpeg")),
             )
             .child(
@@ -82,16 +87,21 @@ impl Render for EasyEditApp {
                 div()
                     .flex()
                     .justify_end()
-                    .child(
-                        Button::new("export")
-                            .primary()
-                            .label("导出"),
-                    ),
+                    .child(Button::new("export").primary().label("导出")),
             )
     }
 }
 
 fn main() {
+    let portable_paths = PortablePaths::beside_current_executable().unwrap_or_else(|error| {
+        eprintln!("EasyEdit could not determine its portable directory: {error}");
+        std::process::exit(1);
+    });
+    portable_paths.initialize().unwrap_or_else(|error| {
+        eprintln!("EasyEdit portable directory initialization failed: {error}");
+        std::process::exit(1);
+    });
+
     application()
         .with_assets(assets::Assets)
         .run(|cx| {
