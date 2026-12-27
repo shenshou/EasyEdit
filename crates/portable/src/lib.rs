@@ -1,9 +1,7 @@
 //! Strict portable-mode path policy. Application-owned writable data stays beside the executable.
 
 use std::{
-    env,
-    fs,
-    io,
+    env, fs, io,
     path::{Path, PathBuf},
 };
 
