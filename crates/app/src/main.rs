@@ -102,13 +102,11 @@ fn main() {
         std::process::exit(1);
     });
 
-    application()
-        .with_assets(assets::Assets)
-        .run(|cx| {
-            init(cx);
-            open_window(WindowOptions::default(), cx, |_, cx| {
-                cx.new(|_| EasyEditApp)
-            })
-            .detach_and_log_err(cx);
-        });
+    application().with_assets(assets::Assets).run(|cx| {
+        init(cx);
+        open_window(WindowOptions::default(), cx, |_, cx| {
+            cx.new(|_| EasyEditApp)
+        })
+        .detach_and_log_err(cx);
+    });
 }
