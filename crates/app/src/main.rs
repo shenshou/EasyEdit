@@ -48,8 +48,6 @@ struct EasyEditApp {
     preview_attachment: Option<std::rc::Rc<windows_gpu_surface::WindowsExternalGpuSurface>>,
     #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
     preview_media_visual: Option<IDCompositionVisual>,
-    #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
-    _preview_task: Option<Task<()>>,
 }
 
 impl EasyEditApp {
@@ -70,7 +68,6 @@ impl EasyEditApp {
             }
 
             *self.preview_surface.borrow_mut() = None;
-            self._preview_task = None;
             self.preview_worker.take();
             self.preview_attachment = None;
             self.preview_media_visual = None;
@@ -135,7 +132,7 @@ impl EasyEditApp {
         match MediaWorker::start(640, 360) {
             Ok(worker) => {
                 self.preview_status = "正在启动独立媒体 GPU Worker…".to_owned();
-                let task = cx.spawn(async move |this, cx| {
+                cx.spawn(async move |this, cx| {
                     let (worker, event) = cx
                         .background_spawn(async move {
                             let event = worker.recv_event();
@@ -178,8 +175,8 @@ impl EasyEditApp {
                         }
                         cx.notify();
                     });
-                });
-                self._preview_task = Some(task);
+                })
+                .detach_and_log_err(cx);
             }
             Err(error) => {
                 self.preview_worker_starting = false;
@@ -502,8 +499,6 @@ fn main() {
                 preview_attachment: None,
                 #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
                 preview_surface: std::rc::Rc::new(std::cell::RefCell::new(None)),
-                #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
-                _preview_task: None,
             })
         })
         .detach_and_log_err(cx);
