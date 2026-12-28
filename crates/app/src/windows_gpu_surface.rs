@@ -211,6 +211,14 @@ impl PlatformSurfaceAttachment for WindowsExternalGpuSurface {
         self.apply_bounds(self.bounds.get())
     }
 
+    // The producer owns a separate DirectComposition device. Rebuilding
+    // GPUI's compositor does not invalidate this visual; GPUI will reinsert
+    // the same visual into its new tree after this callback returns.
+    fn compositor_recreated(&self, _platform_context: &dyn std::any::Any) -> Result<()> {
+        unsafe { self.composition_device.Commit()? };
+        Ok(())
+    }
+
     fn set_visible(&self, visible: bool) -> Result<()> {
         if self.visible.get() == visible {
             return Ok(());

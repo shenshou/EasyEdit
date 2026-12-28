@@ -70,7 +70,7 @@ DirectComposition 文档允许把来自不同 DirectComposition device 的 visua
 
 DirectComposition 允许来自不同 DirectComposition Device 的 Visual 出现在同一 Visual Tree 中；这是跨设备组合的关键依据。媒体生产者应在自己的 D3D11 Device 上创建 SwapChain，并从该设备对应的 DXGI Device 创建自己的 DirectComposition Device 和 Visual。不要把“跨设备 Visual 可组合”误解为可以任意混用不同设备创建的 SwapChain、Surface 或其他设备绑定对象。每个生产者应保持自己的 D3D11 / DXGI / DirectComposition 资源归属一致。
 
-GPUI Fast 的外部 attachment 提供 Visual 句柄；GPUI Fast 在窗口合成器重建时调用 attachment 的 `compositor_recreated`。媒体设备仍有效时，外部 Visual 可以继续由其原始设备管理；媒体设备丢失时，媒体层必须重建自己的 D3D11 Device、SwapChain、DirectComposition Device 和 Visual，并通过受控的 attachment 更新/重新注册流程恢复，不能假定 GPUI 会替媒体层重建资源。
+GPUI Fast 的外部 attachment 提供 Visual 句柄；GPUI Fast 在窗口合成器重建时调用 attachment 的 `compositor_recreated`。当前 Prototype A 显式实现该回调：由于外部 Visual 属于独立的生产者 DirectComposition Device，GPUI compositor 重建本身不会使该 Visual 失效；回调先提交生产者设备，再由 GPUI 将同一个 Visual 插入新合成树。这个处理只覆盖 GPUI compositor 重建，不覆盖生产者 D3D11 device removal。媒体设备丢失时，媒体层仍必须重建自己的 D3D11 Device、SwapChain、DirectComposition Device 和 Visual，并通过受控的 attachment 更新/重新注册流程恢复，不能假定 GPUI 会替媒体层重建资源。
 
 参考：
 - Microsoft DirectComposition cross-device visual trees：https://learn.microsoft.com/en-us/windows/win32/directcomp/basic-concepts
