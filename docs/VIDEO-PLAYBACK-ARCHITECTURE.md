@@ -175,6 +175,8 @@ Prototype B 应使用有界 in-flight frame slots：每个 slot 持有对应的 
 
 **线程保护的边界：**`ID3D11Multithread` 的 QueryInterface 目标是 Immediate Device Context，而不是 Device。`SetMultithreadProtected(true)` 让 D3D11 runtime 对单次 immediate-context 调用实施线程保护，并增加每次调用的开销；它并不会自动让 FFmpeg 的内部互斥锁与应用自己的多调用 GPU 操作序列成为同一把锁。因此，在真正启用 FFmpeg 解码前，Prototype B 仍须实现并验证共同的递归同步边界：FFmpeg 的 `AVD3D11VADeviceContext.lock/unlock` 回调与应用提交依赖共享 context 状态的命令序列必须协调。仅依赖 FFmpeg 默认内部 mutex 或仅开启 D3D11 runtime multithread layer，都不足以证明跨组件操作序列安全。
 
+**首选共享锁实现：**从同一个 Immediate Context 查询并持有 `ID3D11Multithread` COM 引用。应用在提交一组需要保持顺序的 immediate-context 命令前调用 `Enter()`，完成后调用 `Leave()`（Rust 侧用 RAII guard 保证异常/提前返回时释放）；FFmpeg 的 `AVD3D11VADeviceContext.lock/unlock` 回调也对该接口调用 `Enter()/Leave()`。这样两侧使用 D3D11 runtime 同一个递归临界区，而不是分别创建两把互不知情的 mutex。FFmpeg 初始化完成前必须确保回调上下文和 `ID3D11Multithread` 引用的生命周期覆盖整个 `AVHWDeviceContext` 生命周期；销毁顺序必须先释放 FFmpeg 硬件设备/解码器，再释放应用持有的同步接口与 D3D11 Device。`SetMultithreadProtected(true)` 仍保留为 runtime 对单次 context API 调用的保护，但它不能代替上述跨多调用序列的显式 `Enter()/Leave()`。
+
 参考：
 - Microsoft ID3D11Multithread：通过 Immediate Device Context 查询，且多线程保护会增加每次 context 调用开销：https://learn.microsoft.com/en-us/windows/win32/api/d3d11_4/nn-d3d11_4-id3d11multithread
 - FFmpeg AVD3D11VADeviceContext：lock/unlock 回调保护 FFmpeg 对 device_context/video_context 的访问，但不保护解码器状态：https://ffmpeg.org/doxygen/trunk/structAVD3D11VADeviceContext.html
