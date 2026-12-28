@@ -288,3 +288,24 @@ GPUI Fast 的 DynamicTexture 能避免每帧重建图集纹理，但 Windows D3D
 ## 当前尚未完成
 
 当前仓库已将 D3D11 Device/Immediate Context/Multithread 接口的所有权从窗口 Surface 移入 `easyedit-media::MediaGpuDevice`；Prototype A Surface 通过该 owner 使用同一设备。当前 owner 仍刻意限制在创建它的线程，尚未迁移到专用媒体/呈现 worker。Prototype A 尚未完成 Windows 目标环境的编译、桌面运行及交互验收；D3D11VA decoder、视频处理器和完整播放器仍未实现。下一项门槛是完成 Windows 编译与运行验收，并在启用异步解码前完成 worker 线程模型设计。
+
+
+## Windows 媒体 Worker：第一阶段实现
+
+开发分支新增 easyedit-media::MediaWorker，把 Windows D3D11/DirectComposition 资源创建、使用和释放放进专用线程。此阶段仍只绘制 GPU 静态测试帧，不接入 FFmpeg 解码器。
+
+### 线程与接口边界
+
+- Worker 使用 CoInitializeEx(COINIT_MULTITHREADED) 初始化 MTA；线程退出时通过 RAII 调用 CoUninitialize。
+- Worker 在本线程创建 MediaGpuDevice、DXGI composition swap chain、media-side IDCompositionDevice 与 child IDCompositionVisual。
+- Worker 通过 CoMarshalInterThreadInterfaceInStream(IDCompositionVisual::IID, ...) 封送 child Visual。
+- MarshaledVisual 是唯一允许跨线程传递的 COM 相关包装。windows-rs 0.62.2 将 IStream 标记为 !Send；Rust 侧只对这一种由 COM inter-thread marshaling API 创建的 stream 使用局部 unsafe impl Send。接收端必须在 GPUI 已初始化的 STA 中调用 MarshaledVisual::unmarshal()，由 CoGetInterfaceAndReleaseStream 消费 stream 并取得 Visual proxy。不得将此做法推广到 ID3D11Device、IDXGISwapChain、IDCompositionVisual 或其他普通 COM wrapper。
+- GPUI Fast 0.1.24 的 WindowsPlatform::new 通过 OleInitialize 初始化窗口 STA；媒体 worker 独立使用 MTA。不要在 GPUI UI 线程再次强制切换 COM apartment。
+- Worker 命令目前限定为 Resize(width, height) 与 Shutdown；事件为 Ready(marshaled visual)、Failed、Stopped。没有把 decoder、seek、frame queue 等尚未实现的状态提前塞进协议。
+- MediaWorker 的 Drop 会发送 Shutdown 并 join；worker 先释放 child Visual、SwapChain、DirectComposition device、D3D11 owner，再退出 COM apartment 并报告停止。UI 侧必须在 worker 停止后释放其持有的 child Visual proxy / wrapper visual 最后引用。
+
+### 当前集成边界
+
+该 worker 模块已实现并导出，但尚未接入 GPUI 预览 Surface。现有 Prototype A 仍使用原窗口线程创建的静态测试 Surface；因此不能把当前应用描述为已经完成媒体 GPU worker 迁移。下一步是将 WindowsExternalGpuSurface 改为只创建 UI wrapper Visual，并在 GPUI STA 中接收/解封送 worker 的 child Visual；随后把尺寸变化转成 worker Resize 命令，并将 worker 的生命周期接入窗口关闭和预览重建路径。
+
+当前 worker 只负责静态测试帧与 surface 生命周期，不包含 FFmpeg、视频处理器、音频、播放时钟或解码队列。Windows 编译与真实设备运行仍待验证。
