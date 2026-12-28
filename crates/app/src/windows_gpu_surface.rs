@@ -11,8 +11,9 @@ use windows::{
         Graphics::{
             Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0},
             Direct3D11::{
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice,
-                ID3D11Device, ID3D11DeviceContext, ID3D11RenderTargetView, ID3D11Texture2D,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext,
+                ID3D11Multithread, ID3D11RenderTargetView, ID3D11Texture2D,
             },
             DirectComposition::{
                 DCompositionCreateDevice, IDCompositionDevice, IDCompositionEffectGroup,
@@ -69,7 +70,7 @@ impl WindowsExternalGpuSurface {
                 None,
                 D3D_DRIVER_TYPE_HARDWARE,
                 HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
                 Some(&[D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1]),
                 D3D11_SDK_VERSION,
                 Some(&mut device),
@@ -80,6 +81,20 @@ impl WindowsExternalGpuSurface {
         let device: ID3D11Device = device.context("D3D11 device was not created")?;
         let context: ID3D11DeviceContext =
             context.context("D3D11 immediate context was not created")?;
+
+        // FFmpeg's internally-created D3D11VA device enables the D3D11
+        // multithread-protection layer. When EasyEdit supplies its own device
+        // to FFmpeg, FFmpeg does not enable this layer for us.
+        let multithread: ID3D11Multithread = device
+            .cast()
+            .context("D3D11 multithread interface is unavailable")?;
+        unsafe {
+            multithread.SetMultithreadProtected(true);
+            anyhow::ensure!(
+                multithread.GetMultithreadProtected().as_bool(),
+                "D3D11 multithread protection could not be enabled"
+            );
+        }
 
         let dxgi_device: IDXGIDevice = device.cast()?;
         let composition_device: IDCompositionDevice =

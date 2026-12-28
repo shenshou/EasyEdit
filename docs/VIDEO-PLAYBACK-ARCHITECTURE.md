@@ -118,6 +118,25 @@ D3D11 immediate context 默认不提供多线程保护。进入 FFmpeg D3D11VA �
 - Microsoft SetMultithreadProtected：https://learn.microsoft.com/en-us/windows/win32/api/d3d11_4/nf-d3d11_4-id3d11multithread-setmultithreadprotected
 - FFmpeg AVD3D11VADeviceContext：https://ffmpeg.org/doxygen/trunk/structAVD3D11VADeviceContext.html
 
+### 外部 D3D11 Device 的创建与线程保护
+
+FFmpeg 9.1 的 D3D11VA 实现区分“由 FFmpeg 自己创建设备”和“调用方提供设备”两条路径：
+
+- FFmpeg 自己创建设备时，使用 `D3D11_CREATE_DEVICE_VIDEO_SUPPORT`，随后查询 `ID3D10Multithread` 并调用 `SetMultithreadProtected(TRUE)`。
+- 调用方通过 `av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D11VA)` 提供已有设备时，`d3d11va_device_init` 会设置递归锁回调（如果调用方没有提供），获取 immediate context、video device 和 video context；但这条初始化路径不会替调用方打开 D3D11 runtime multithread-protection layer。
+
+因此，EasyEdit 若把自有设备交给 FFmpeg，必须在创建设备时包含 `D3D11_CREATE_DEVICE_VIDEO_SUPPORT`，并在设备交接前查询 `ID3D11Multithread`、启用 `SetMultithreadProtected(TRUE)`。Prototype A 已按此要求调整设备创建和初始化：保留 BGRA 支持，同时启用 Video Support 与 D3D11 multithread protection。真实设备兼容性仍须在 Windows 目标机验证；若硬件驱动不支持视频设备创建，播放器后续必须提供软件解码回退，而不是把硬件解码失败当成整个应用无法启动。
+
+开启 multithread protection 会为 immediate-context 调用增加同步开销。它是先保证共享 context 正确性的基线，后续应在解码与呈现并发压力测试中测量；若成本过高，再评估由 FFmpeg 回调和应用 GPU 提交共同使用的递归 Win32 mutex。不要让 FFmpeg 的内部 mutex 与应用侧另一把无关 mutex 被误认为同一把锁。
+
+FFmpeg 对自定义 D3D11 Device 的引用计数也必须显式处理：D3D11VA 设备上下文销毁时会 Release 其持有的 `device`、`device_context`、`video_device` 与 `video_context`。EasyEdit 传入自己的 COM 对象前必须交付独立引用（例如对 windows-rs COM wrapper 执行 clone/AddRef，再把该引用的所有权转移给 FFmpeg），不可把仍由应用独占管理的裸指针直接交给 FFmpeg 后再让双方各自释放。
+
+参考：
+- FFmpeg 9.1 D3D11VA device initialization：https://github.com/FFmpeg/FFmpeg/blob/n9.1/libavutil/hwcontext_d3d11va.c
+- FFmpeg 9.1 D3D11VA device context：https://github.com/FFmpeg/FFmpeg/blob/n9.1/libavutil/hwcontext_d3d11va.h
+- Microsoft D3D11_CREATE_DEVICE_VIDEO_SUPPORT：https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ne-d3d11-d3d11_create_device_flag
+- Microsoft ID3D11Multithread：https://learn.microsoft.com/en-us/windows/win32/api/d3d10/nn-d3d10-id3d10multithread
+
 ### FFmpeg D3D11VA 帧引用与 GPU 完成同步
 
 `AVD3D11FrameDescriptor` 描述的是 `ID3D11Texture2D*` 与纹理数组切片索引；不能只保存裸纹理指针并立即释放原始 `AVFrame`。帧引用必须持续有效，直到视频处理器/shader 已经不再读取该解码表面。
@@ -133,11 +152,17 @@ Prototype B 应使用有界 in-flight frame slots：每个 slot 持有对应的 
 
 Prototype B 需要直接访问 FFmpeg D3D11VA 硬件帧、设备上下文和 AVFrame 引用。普通高层解码封装不能替代对这些底层结构及生命周期的明确控制。
 
+FFmpeg 9.1 于 2026-11-20 发布；`ffmpeg-sys-next 9.1.1` 与该 FFmpeg 9.1 系列对齐。该 crate 的构建脚本支持通过 `FFMPEG_DIR` 指向预编译 SDK（要求包含 `include/` 和架构对应的 `lib/`），也支持 MSVC 下通过 vcpkg 查找 FFmpeg；未设置预编译 SDK 时，才走 pkg-config 或启用 `build` feature 从源码构建。Windows CI 应优先采用固定版本的共享 SDK + import libraries，避免在每次 Rust 构建时重新编译 FFmpeg。
+
+绑定 crate 默认启用较多 FFmpeg 组件；EasyEdit 初期只需要 demux/decode 时，应关闭默认 features 并明确选择 `avcodec`、`avformat`，后续音频输出确实需要时再增加 `swresample`。D3D11VA 是 FFmpeg 构建配置能力，不是 `ffmpeg-sys-next` 的一个运行时 Rust feature；若使用预编译 FFmpeg SDK，必须核对该 SDK 自身确实启用了 D3D11VA。
+
+`ffmpeg-sys-next` crate 元数据声明的许可证为 WTFPL；FFmpeg 本身另有 LGPL/GPL 及外部编解码器依赖的许可证义务。项目应把 binding crate 与 FFmpeg 二进制/动态库分别列入第三方许可证清单，不应把 crate 的许可证误认为 FFmpeg 的许可证。
+
 目前评估结果：
 
 | 候选 | 优点 | 限制 | 当前判断 |
 |---|---|---|---|
-| `ffmpeg-sys-next` | 成熟的低层 FFI；版本检测覆盖 FFmpeg 9.1；直接访问 libav* 与 D3D11VA 结构 | 需要匹配 FFmpeg 开发头文件/库；构建依赖 bindgen/Clang；需在 EasyEdit 内封装 unsafe 边界 | **当前首选候选** |
+| `ffmpeg-sys-next` | 9.1.1 对齐 FFmpeg 9.1；低层 FFI；可直接访问 libav* 与 D3D11VA 结构 | 需要匹配 FFmpeg 开发头文件/库；构建依赖 bindgen/Clang；crate 元数据许可证为 WTFPL；需在 EasyEdit 内封装 unsafe 边界 | **当前首选候选** |
 | `ffmpeg-next` | 高层 Rust API，适合常规 demux/decode 操作 | 上游明确标注 maintenance mode；文档当前仍描述主要兼容到 FFmpeg 8.0，不能仅凭 crate 9.1.0 版本号推断其高层 API 已完整适配 FFmpeg 9.1 | 不作为硬件帧互操作的唯一接口 |
 | `ffmpeg-the-third` | 继续维护高层 wrapper，README 声明支持 FFmpeg 5.1–8.1 | 当前兼容范围未覆盖 FFmpeg 9.1；底层 D3D11VA 仍需 sys 接口 | 可作为后续高层 API 对照，不作为首选 |
 | `nxtmpeg` | MIT；低层 FFI；声明支持 D3D11VA、FFmpeg 6/7/8 | 0.1.1；文档覆盖率约 1.76%；目前没有 FFmpeg 9.x 支持证据，成熟度仍需验证 | 暂不采用 |
@@ -186,6 +211,13 @@ GPUI Fast 的 DynamicTexture 能避免每帧重建图集纹理，但 Windows D3D
 - 验证移动、缩放、裁剪、隐藏/显示和窗口 resize。
 
 ### Prototype B：FFmpeg D3D11VA 接入
+- 固定 FFmpeg 9.1 SDK 与 `ffmpeg-sys-next = 9.1.1`；Windows MSVC 构建通过固定的 `FFMPEG_DIR` SDK 路径完成，不在普通开发构建中隐式下载或编译 FFmpeg。
+- 将应用的媒体 D3D11 Device 以独立 COM 引用交给 FFmpeg；自建设备必须启用 Video Support 与 D3D11 multithread protection。
+- 创建 `AVHWDeviceContext` / `AVHWFramesContext`，验证 D3D11VA NV12 解码与帧引用保持。
+- 只从普通解码帧的 `AVFrame.data[0]` / `data[1]` 读取 texture 与 array slice；不能假定 `AVFrame.buf[0]->data` 一定是 `AVD3D11FrameDescriptor`，该 descriptor 主要用于自定义 frame pool。
+- 将 D3D11VA 帧交给 D3D11 Video Processor 或 shader；输出到 composition swap chain。
+- 记录是否发生 CPU readback、GPU copy、Present 等待和帧队列积压。
+
 - 解码 SDR NV12 样本。
 - 将 D3D11VA 帧交给 D3D11 Video Processor 或 shader。
 - 输出到 composition swap chain。
