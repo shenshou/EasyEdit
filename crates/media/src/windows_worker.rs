@@ -5,7 +5,10 @@
 //! crosses to the GPUI STA; raw COM interface wrappers never cross threads.
 
 use std::{
-    sync::{Arc, Mutex, mpsc::{self, Receiver, Sender, TryRecvError}},
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, Receiver, Sender, TryRecvError},
+    },
     thread::{self, JoinHandle},
 };
 
@@ -14,22 +17,23 @@ use windows::{
     Win32::{
         Graphics::{
             Direct3D11::{ID3D11RenderTargetView, ID3D11Texture2D},
-            DirectComposition::{DCompositionCreateDevice, IDCompositionDevice, IDCompositionVisual},
+            DirectComposition::{
+                DCompositionCreateDevice, IDCompositionDevice, IDCompositionVisual,
+            },
             Dxgi::{
                 Common::{
-                    DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM,
-                    DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
+                    DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN,
+                    DXGI_SAMPLE_DESC,
                 },
-                CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_PRESENT,
-                DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
-                DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice,
-                IDXGIFactory2, IDXGISwapChain1,
+                CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_PRESENT, DXGI_SCALING_STRETCH,
+                DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory2, IDXGISwapChain1,
             },
         },
         System::Com::{
-            COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize,
+            COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize, IStream,
             Marshal::CoMarshalInterThreadInterfaceInStream,
-            StructuredStorage::CoGetInterfaceAndReleaseStream, IStream,
+            StructuredStorage::CoGetInterfaceAndReleaseStream,
         },
     },
     core::Interface,
@@ -82,7 +86,10 @@ pub struct MediaWorkerHandle {
 
 impl MediaWorkerHandle {
     pub fn resize(&self, width: u32, height: u32) -> Result<()> {
-        anyhow::ensure!(width > 0 && height > 0, "worker dimensions must be non-zero");
+        anyhow::ensure!(
+            width > 0 && height > 0,
+            "worker dimensions must be non-zero"
+        );
         self.commands
             .send(MediaWorkerCommand::Resize(width, height))
             .context("sending a resize command to the media worker")
@@ -134,7 +141,9 @@ impl MediaWorker {
 
     /// Waits for the next worker event. Call from a background executor.
     pub fn recv_event(&self) -> Result<MediaWorkerEvent> {
-        self.events.recv().context("waiting for a media worker event")
+        self.events
+            .recv()
+            .context("waiting for a media worker event")
     }
 
     pub fn try_recv_event(&self) -> Result<Option<MediaWorkerEvent>> {
@@ -226,7 +235,10 @@ fn run_worker(
     let (gpu, composition, swap_chain, visual, marshaled_visual) =
         create_worker_surface(width, height)?;
 
-    if events.send(MediaWorkerEvent::Ready(marshaled_visual)).is_err() {
+    if events
+        .send(MediaWorkerEvent::Ready(marshaled_visual))
+        .is_err()
+    {
         return Ok(());
     }
 
@@ -237,13 +249,7 @@ fn run_worker(
                 if current_size == (next_width, next_height) {
                     continue;
                 }
-                resize_worker_surface(
-                    &gpu,
-                    &composition,
-                    &swap_chain,
-                    next_width,
-                    next_height,
-                )?;
+                resize_worker_surface(&gpu, &composition, &swap_chain, next_width, next_height)?;
                 current_size = (next_width, next_height);
             }
             Ok(MediaWorkerCommand::Shutdown) | Err(_) => break,
@@ -271,8 +277,7 @@ fn create_worker_surface(
 )> {
     let gpu = MediaGpuDevice::new_hardware()?;
     let dxgi_device: IDXGIDevice = gpu.device().cast()?;
-    let composition: IDCompositionDevice =
-        unsafe { DCompositionCreateDevice(&dxgi_device)? };
+    let composition: IDCompositionDevice = unsafe { DCompositionCreateDevice(&dxgi_device)? };
     let factory: IDXGIFactory2 =
         unsafe { CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS::default())? };
 
@@ -292,18 +297,20 @@ fn create_worker_surface(
         AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
         Flags: 0,
     };
-    let swap_chain: IDXGISwapChain1 = unsafe {
-        factory.CreateSwapChainForComposition(gpu.device(), &description, None)?
-    };
+    let swap_chain: IDXGISwapChain1 =
+        unsafe { factory.CreateSwapChainForComposition(gpu.device(), &description, None)? };
     let visual: IDCompositionVisual = unsafe { composition.CreateVisual()? };
-    unsafe { visual.SetContent(&swap_chain)?; }
+    unsafe {
+        visual.SetContent(&swap_chain)?;
+    }
 
     render_test_frame(&gpu, &swap_chain)?;
-    unsafe { composition.Commit()?; }
+    unsafe {
+        composition.Commit()?;
+    }
 
-    let marshaled = unsafe {
-        CoMarshalInterThreadInterfaceInStream(&IDCompositionVisual::IID, &visual)?
-    };
+    let marshaled =
+        unsafe { CoMarshalInterThreadInterfaceInStream(&IDCompositionVisual::IID, &visual)? };
 
     drop(factory);
     Ok((
@@ -344,6 +351,8 @@ fn render_test_frame(gpu: &MediaGpuDevice, swap_chain: &IDXGISwapChain1) -> Resu
         context.ClearRenderTargetView(&render_target, &[0.08, 0.28, 0.62, 1.0]);
         context.Flush();
     });
-    unsafe { swap_chain.Present(0, DXGI_PRESENT(0))?; }
+    unsafe {
+        swap_chain.Present(0, DXGI_PRESENT(0))?;
+    }
     Ok(())
 }

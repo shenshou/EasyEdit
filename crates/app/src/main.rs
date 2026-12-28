@@ -20,12 +20,12 @@ use gpui_kit::*;
 
 use easyedit_core::Project;
 use easyedit_media::{ProbeCancellation, ProbeError, ProbeOptions, import_media_with_options};
+use easyedit_portable::PortablePaths;
 
 #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
 use easyedit_media::{MediaWorker, MediaWorkerEvent};
 #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
 use windows::Win32::Graphics::DirectComposition::IDCompositionVisual;
-use easyedit_portable::PortablePaths;
 
 struct EasyEditApp {
     project: Project,
@@ -58,7 +58,11 @@ impl EasyEditApp {
         if self.preview_retry_requested {
             self.preview_retry_requested = false;
             self.preview_generation = self.preview_generation.wrapping_add(1);
-            let previous_id = self.preview_surface.borrow().as_ref().map(|surface| surface.id());
+            let previous_id = self
+                .preview_surface
+                .borrow()
+                .as_ref()
+                .map(|surface| surface.id());
             if let Some(previous_id) = previous_id {
                 let removal = window
                     .enable_window_composition()
@@ -84,14 +88,13 @@ impl EasyEditApp {
                     .preview_worker
                     .as_ref()
                     .context("media worker disappeared before surface attachment")?;
-                let attachment = std::rc::Rc::new(
-                    windows_gpu_surface::WindowsExternalGpuSurface::new(
+                let attachment =
+                    std::rc::Rc::new(windows_gpu_surface::WindowsExternalGpuSurface::new(
                         media_visual,
                         worker.handle(),
                         640,
                         360,
-                    )?,
-                );
+                    )?);
                 let composition = window.enable_window_composition()?;
                 let surface = composition.create_external_gpu_surface(attachment.clone())?;
                 Ok((surface, attachment))
@@ -173,8 +176,7 @@ impl EasyEditApp {
                             }
                             Ok(MediaWorkerEvent::Stopped) => {
                                 view.preview_worker = Some(worker);
-                                view.preview_status =
-                                    "媒体 GPU Worker 在初始化期间停止".to_owned();
+                                view.preview_status = "媒体 GPU Worker 在初始化期间停止".to_owned();
                             }
                             Err(error) => {
                                 view.preview_worker = Some(worker);
@@ -429,7 +431,9 @@ impl Render for EasyEditApp {
                             .items_center()
                             .justify_center()
                             .child(Label::new("预览区域"))
-                            .child(Label::new("Prototype A · DirectComposition 外部 GPU Surface"))
+                            .child(Label::new(
+                                "Prototype A · DirectComposition 外部 GPU Surface",
+                            ))
                             .child(Label::new(self.preview_status.clone()))
                             .child(self.preview_surface_element())
                             .child(self.preview_rebuild_control(cx)),

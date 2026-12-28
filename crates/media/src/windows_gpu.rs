@@ -72,8 +72,8 @@ impl MediaGpuDevice {
             )?;
         }
         let device: ID3D11Device = device.context("D3D11 device was not created")?;
-        let immediate_context: ID3D11DeviceContext = immediate_context
-            .context("D3D11 immediate context was not created")?;
+        let immediate_context: ID3D11DeviceContext =
+            immediate_context.context("D3D11 immediate context was not created")?;
         // ID3D11Multithread is queried from the immediate context, not the device.
         let multithread: ID3D11Multithread = immediate_context
             .cast()
@@ -93,9 +93,13 @@ impl MediaGpuDevice {
         })
     }
 
-    pub fn device(&self) -> &ID3D11Device { &self.device }
+    pub fn device(&self) -> &ID3D11Device {
+        &self.device
+    }
 
-    pub fn multithread(&self) -> &ID3D11Multithread { &self.multithread }
+    pub fn multithread(&self) -> &ID3D11Multithread {
+        &self.multithread
+    }
 
     /// Runs a command group under the device's recursive D3D11 critical section.
     pub fn with_immediate_context<T>(

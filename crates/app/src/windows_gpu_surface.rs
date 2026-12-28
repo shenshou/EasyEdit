@@ -1,11 +1,14 @@
-use std::{cell::{Cell, RefCell}, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use anyhow::{Context as _, Result};
-use gpui_kit::{
-    canvas, Bounds, DevicePixels, IntoElement, PlatformSurfaceAttachment, Point,
-    WindowCompositionSurface,
-};
 use easyedit_media::MediaWorkerHandle;
+use gpui_kit::{
+    Bounds, DevicePixels, IntoElement, PlatformSurfaceAttachment, Point, WindowCompositionSurface,
+    canvas,
+};
 use windows::{
     Win32::{
         Foundation::HMODULE,
@@ -75,15 +78,13 @@ impl WindowsExternalGpuSurface {
                 None,
             )?;
         }
-        let ui_device: ID3D11Device =
-            ui_device.context("UI D3D11 device was not created")?;
+        let ui_device: ID3D11Device = ui_device.context("UI D3D11 device was not created")?;
         let dxgi_device: IDXGIDevice = ui_device.cast()?;
         let composition_device: IDCompositionDevice =
             unsafe { DCompositionCreateDevice(&dxgi_device)? };
 
         let visual: IDCompositionVisual = unsafe { composition_device.CreateVisual()? };
-        let clip: IDCompositionRectangleClip =
-            unsafe { composition_device.CreateRectangleClip()? };
+        let clip: IDCompositionRectangleClip = unsafe { composition_device.CreateRectangleClip()? };
         let hidden_effect: IDCompositionEffectGroup =
             unsafe { composition_device.CreateEffectGroup()? };
         unsafe {
