@@ -112,6 +112,13 @@ impl WindowsExternalGpuSurface {
         })
     }
 
+    fn ensure_ui_healthy(&self) -> Result<()> {
+        if let Some(reason) = self.device_loss.borrow().as_ref() {
+            anyhow::bail!("UI wrapper GPU surface is unavailable: {reason}");
+        }
+        Ok(())
+    }
+
     fn ensure_healthy(&self) -> Result<()> {
         if let Some(reason) = self.fault_reason() {
             anyhow::bail!("external GPU surface is unavailable: {reason}");
@@ -224,7 +231,9 @@ impl PlatformSurfaceAttachment for WindowsExternalGpuSurface {
     }
 
     fn compositor_recreated(&self, _platform_context: &dyn std::any::Any) -> Result<()> {
-        self.ensure_healthy()?;
+        // A failed media worker must not prevent GPUI from rebuilding its
+        // independent UI wrapper composition tree.
+        self.ensure_ui_healthy()?;
         let result = unsafe { self.composition_device.Commit() }.map_err(anyhow::Error::from);
         if let Err(error) = &result {
             self.record_device_loss(error);
