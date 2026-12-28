@@ -85,7 +85,10 @@ impl WindowsExternalGpuSurface {
         // FFmpeg's internally-created D3D11VA device enables the D3D11
         // multithread-protection layer. When EasyEdit supplies its own device
         // to FFmpeg, FFmpeg does not enable this layer for us.
-        let multithread: ID3D11Multithread = device
+        // ID3D11Multithread is exposed by the immediate context, not the
+        // ID3D11Device. Enabling this layer protects individual context calls;
+        // it does not replace a shared lock around multi-call GPU transactions.
+        let multithread: ID3D11Multithread = context
             .cast()
             .context("D3D11 multithread interface is unavailable")?;
         unsafe {

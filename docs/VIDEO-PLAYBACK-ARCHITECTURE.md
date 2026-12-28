@@ -172,6 +172,13 @@ Prototype B 应使用有界 in-flight frame slots：每个 slot 持有对应的 
 参考：
 - FFmpeg D3D11VA frame descriptor：https://ffmpeg.org/doxygen/trunk/hwcontext__d3d11va_8h_source.html
 
+
+**线程保护的边界：**`ID3D11Multithread` 的 QueryInterface 目标是 Immediate Device Context，而不是 Device。`SetMultithreadProtected(true)` 让 D3D11 runtime 对单次 immediate-context 调用实施线程保护，并增加每次调用的开销；它并不会自动让 FFmpeg 的内部互斥锁与应用自己的多调用 GPU 操作序列成为同一把锁。因此，在真正启用 FFmpeg 解码前，Prototype B 仍须实现并验证共同的递归同步边界：FFmpeg 的 `AVD3D11VADeviceContext.lock/unlock` 回调与应用提交依赖共享 context 状态的命令序列必须协调。仅依赖 FFmpeg 默认内部 mutex 或仅开启 D3D11 runtime multithread layer，都不足以证明跨组件操作序列安全。
+
+参考：
+- Microsoft ID3D11Multithread：通过 Immediate Device Context 查询，且多线程保护会增加每次 context 调用开销：https://learn.microsoft.com/en-us/windows/win32/api/d3d11_4/nn-d3d11_4-id3d11multithread
+- FFmpeg AVD3D11VADeviceContext：lock/unlock 回调保护 FFmpeg 对 device_context/video_context 的访问，但不保护解码器状态：https://ffmpeg.org/doxygen/trunk/structAVD3D11VADeviceContext.html
+
 ## Rust FFmpeg 绑定策略
 
 Prototype B 需要直接访问 FFmpeg D3D11VA 硬件帧、设备上下文和 AVFrame 引用。普通高层解码封装不能替代对这些底层结构及生命周期的明确控制。
