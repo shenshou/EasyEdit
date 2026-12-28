@@ -84,7 +84,7 @@ Prototype A 现在会在交换链调整、Present 或 DirectComposition 更新�
 这是一种**故障隔离（fail-closed）**，不是自动恢复。当前 attachment 仍持有失效设备及其 DirectComposition Visual；不能在原对象上简单创建一个新 SwapChain 就宣称恢复成功。完整恢复需要：
 1. 在受控的媒体设备管理层停止生产、释放旧 SwapChain 及全部旧设备资源。
 2. 重建 D3D11 Device、Immediate Context、DXGI Factory、DirectComposition Device、Target/Visual 和 Composition SwapChain。
-3. 重新绑定 GPUI attachment 的平台句柄。若 Visual 身份改变，需要使用 GPUI 的 attachment recovery callback/重新注册路径，确保合成树不再持有旧 Visual。
+3. 重新绑定 GPUI attachment 的平台句柄。若 Visual 身份改变，需要使用 GPUI 的 attachment recovery callback/重新注册路径，确保合成树不再持有旧 Visual。注意：GPUI Fast `PlatformSurfaceAttachment::set_compositor_recreated_callback` 的 trait 默认实现会返回“不支持 compositor recreation callbacks”错误；不能仅凭 trait 存在该方法，就假定 Windows renderer 会自动完成外部生产者设备丢失后的句柄替换。当前 EasyEdit attachment 尚未实现此 callback，必须核对所锁定 GPUI Fast 版本的 Windows renderer 调用路径，并明确实现或采用移除/重新注册方案后，才能把自动恢复列为已支持能力。
 4. 重绘新交换链内容，恢复尺寸、可见性和几何状态后，才重新开放呈现。
 
 当前原型尚未实现第 1–4 项，也没有设备移除注入测试。此故障状态在当前 attachment 生命周期内不可自行清除；后续必须先完成可替换资源 bundle 与 GPUI handle reattachment 设计，再加入用户可触发的重试/恢复操作。设备故障不能通过静默忽略 HRESULT 或无限重试处理。
