@@ -59,7 +59,9 @@ impl EasyEditApp {
             std::rc::Rc<windows_gpu_surface::WindowsExternalGpuSurface>,
             std::rc::Rc<easyedit_media::MediaGpuDevice>,
         )> {
-            let previous_device_lost = self.preview_attachment.as_ref()
+            let previous_device_lost = self
+                .preview_attachment
+                .as_ref()
                 .is_some_and(|attachment| attachment.fault_reason().is_some());
             let media_device = if previous_device_lost {
                 std::rc::Rc::new(easyedit_media::MediaGpuDevice::new_hardware()?)

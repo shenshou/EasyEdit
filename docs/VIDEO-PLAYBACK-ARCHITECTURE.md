@@ -127,7 +127,7 @@ FFmpeg 9.1 的 D3D11VA 实现区分“由 FFmpeg 自己创建设备”和“调�
 
 因此，EasyEdit 若把自有设备交给 FFmpeg，必须在创建设备时包含 `D3D11_CREATE_DEVICE_VIDEO_SUPPORT`，并在设备交接前查询 `ID3D11Multithread`、启用 `SetMultithreadProtected(TRUE)`。媒体层的 `MediaGpuDevice` 已接管设备创建：保留 BGRA 支持，同时启用 Video Support 与 D3D11 multithread protection。真实设备兼容性仍须在 Windows 目标机验证；若硬件驱动不支持视频设备创建，播放器后续必须提供软件解码回退，而不是把硬件解码失败当成整个应用无法启动。
 
-开启 multithread protection 会为 immediate-context 调用增加同步开销。它是先保证共享 context 正确性的基线，后续应在解码与呈现并发压力测试中测量；若成本过高，再评估由 FFmpeg 回调和应用 GPU 提交共同使用的递归 Win32 mutex。不要让 FFmpeg 的内部 mutex 与应用侧另一把无关 mutex 被误认为同一把锁。
+开启 multithread protection 会为 immediate-context 调用增加同步开销，因此需要在解码与呈现并发压力测试中测量。当前首选方案不是再创建另一把应用级 Win32 mutex，而是在 FFmpeg 提供自定义 `lock/unlock` 回调时，让回调与应用侧 RAII guard 共同使用同一个 `ID3D11Multithread.Enter/Leave` 临界区；FFmpeg 默认内部 mutex 不会自动与应用侧临界区共享。
 
 FFmpeg 对自定义 D3D11 Device 的引用计数也必须显式处理：D3D11VA 设备上下文销毁时会 Release 其持有的 `device`、`device_context`、`video_device` 与 `video_context`。EasyEdit 传入自己的 COM 对象前必须交付独立引用（例如对 windows-rs COM wrapper 执行 clone/AddRef，再把该引用的所有权转移给 FFmpeg），不可把仍由应用独占管理的裸指针直接交给 FFmpeg 后再让双方各自释放。
 

@@ -52,40 +52,71 @@ pub struct WindowsExternalGpuSurface {
 
 impl WindowsExternalGpuSurface {
     pub fn new(media_device: Rc<MediaGpuDevice>, width: u32, height: u32) -> Result<Self> {
-        anyhow::ensure!(width > 0 && height > 0, "surface dimensions must be non-zero");
+        anyhow::ensure!(
+            width > 0 && height > 0,
+            "surface dimensions must be non-zero"
+        );
+
         let device = media_device.device();
         let dxgi_device: IDXGIDevice = device.cast()?;
-        let composition_device: IDCompositionDevice = unsafe { DCompositionCreateDevice(&dxgi_device)? };
-        let dxgi_factory: IDXGIFactory2 = unsafe { CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS::default())? };
+        let composition_device: IDCompositionDevice =
+            unsafe { DCompositionCreateDevice(&dxgi_device)? };
+        let dxgi_factory: IDXGIFactory2 =
+            unsafe { CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS::default())? };
+
         let swap_chain_desc = DXGI_SWAP_CHAIN_DESC1 {
-            Width: width, Height: height, Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            Stereo: false.into(), SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT, BufferCount: 2,
-            Scaling: DXGI_SCALING_STRETCH, SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-            AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED, Flags: 0,
+            Width: width,
+            Height: height,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            Stereo: false.into(),
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            BufferCount: 2,
+            Scaling: DXGI_SCALING_STRETCH,
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+            AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+            Flags: 0,
         };
-        let swap_chain: IDXGISwapChain1 = unsafe { dxgi_factory.CreateSwapChainForComposition(device, &swap_chain_desc, None)? };
+        let swap_chain: IDXGISwapChain1 = unsafe {
+            dxgi_factory.CreateSwapChainForComposition(device, &swap_chain_desc, None)?
+        };
+
         let back_buffer: ID3D11Texture2D = unsafe { swap_chain.GetBuffer(0)? };
-        let render_target: ID3D11RenderTargetView = unsafe { device.CreateRenderTargetView(&back_buffer, None)? };
+        let render_target: ID3D11RenderTargetView =
+            unsafe { device.CreateRenderTargetView(&back_buffer, None)? };
         media_device.with_immediate_context(|context| unsafe {
             context.ClearRenderTargetView(&render_target, &[0.08, 0.28, 0.62, 1.0]);
             context.Flush();
         });
         unsafe { swap_chain.Present(0, DXGI_PRESENT(0))?; }
+
         let visual: IDCompositionVisual = unsafe { composition_device.CreateVisual()? };
         let clip: IDCompositionRectangleClip = unsafe { composition_device.CreateRectangleClip()? };
-        let hidden_effect: IDCompositionEffectGroup = unsafe { composition_device.CreateEffectGroup()? };
+        let hidden_effect: IDCompositionEffectGroup =
+            unsafe { composition_device.CreateEffectGroup()? };
         unsafe {
             visual.SetContent(&swap_chain)?;
             visual.SetClip(&clip)?;
             hidden_effect.SetOpacity2(0.0)?;
             composition_device.Commit()?;
         }
+
         Ok(Self {
-            composition_device, visual, clip, hidden_effect, media_device, swap_chain,
-            swap_chain_size: Cell::new((width, height)), bounds: Cell::new(Bounds::default()),
-            parent_origin: Cell::new(Point::default()), applied_parent_origin: Cell::new(Point::default()),
-            visible: Cell::new(true), device_loss: RefCell::new(None),
+            composition_device,
+            visual,
+            clip,
+            hidden_effect,
+            media_device,
+            swap_chain,
+            swap_chain_size: Cell::new((width, height)),
+            bounds: Cell::new(Bounds::default()),
+            parent_origin: Cell::new(Point::default()),
+            applied_parent_origin: Cell::new(Point::default()),
+            visible: Cell::new(true),
+            device_loss: RefCell::new(None),
         })
     }
 
