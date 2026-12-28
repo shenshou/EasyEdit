@@ -129,6 +129,33 @@ Prototype B 应使用有界 in-flight frame slots：每个 slot 持有对应的 
 参考：
 - FFmpeg D3D11VA frame descriptor：https://ffmpeg.org/doxygen/trunk/hwcontext__d3d11va_8h_source.html
 
+## Rust FFmpeg 绑定策略
+
+Prototype B 需要直接访问 FFmpeg D3D11VA 硬件帧、设备上下文和 AVFrame 引用。普通高层解码封装不能替代对这些底层结构及生命周期的明确控制。
+
+目前评估结果：
+
+| 候选 | 优点 | 限制 | 当前判断 |
+|---|---|---|---|
+| `ffmpeg-sys-next` | 成熟的低层 FFI；版本检测覆盖 FFmpeg 9.1；直接访问 libav* 与 D3D11VA 结构 | 需要匹配 FFmpeg 开发头文件/库；构建依赖 bindgen/Clang；需在 EasyEdit 内封装 unsafe 边界 | **当前首选候选** |
+| `ffmpeg-next` | 高层 Rust API，适合常规 demux/decode 操作 | 上游明确标注 maintenance mode；文档当前仍描述主要兼容到 FFmpeg 8.0，不能仅凭 crate 9.1.0 版本号推断其高层 API 已完整适配 FFmpeg 9.1 | 不作为硬件帧互操作的唯一接口 |
+| `ffmpeg-the-third` | 继续维护高层 wrapper，README 声明支持 FFmpeg 5.1–8.1 | 当前兼容范围未覆盖 FFmpeg 9.1；底层 D3D11VA 仍需 sys 接口 | 可作为后续高层 API 对照，不作为首选 |
+| `nxtmpeg` | MIT；低层 FFI；声明支持 D3D11VA、FFmpeg 6/7/8 | 0.1.1；文档覆盖率约 1.76%；目前没有 FFmpeg 9.x 支持证据，成熟度仍需验证 | 暂不采用 |
+
+**暂定工程方向：**优先以 `ffmpeg-sys-next` 作为底层 FFI 候选，在 `easyedit-media` 内建立窄而明确的安全封装；不把 FFmpeg 原始指针传播到 app/UI crate。先锁定一个可复现的 FFmpeg SDK 版本，完成 Windows MSVC 构建、D3D11VA 解码和 AVFrame 生命周期验证，再决定是否需要高层 wrapper 辅助 demux/decoder 状态管理。
+
+此决定尚未转化为 Cargo 依赖。接入前必须确认：
+- FFmpeg 头文件、导入库和运行时 DLL 的版本完全匹配；不能只把某个 ffmpeg.exe 与另一版本的开发库混用。
+- Windows CI 能稳定获得 FFmpeg SDK 和 bindgen 所需 Clang/libclang；构建环境变量只影响构建期，运行时 DLL 仍随 EasyEdit 的 `bin/` 目录分发。
+- FFmpeg 构建配置、LGPL/GPL 选项、外部 codec 依赖及许可证文本进入发布清单。
+- FFmpeg 升级按明确版本锁定与回归进行，不使用不受控的“系统中任意 FFmpeg”。
+
+参考：
+- ffmpeg-sys-next 9.1.1：https://docs.rs/crate/ffmpeg-sys-next/latest
+- ffmpeg-next 9.1.0 的维护状态与兼容说明：https://docs.rs/crate/ffmpeg-next/latest
+- ffmpeg-the-third 支持范围：https://github.com/shssoichiro/ffmpeg-the-third
+- nxtmpeg 0.1.1 的 FFI/硬件加速范围：https://docs.rs/crate/nxtmpeg/latest
+
 ## 不采用动态纹理作为 Windows 硬件解码主路径的原因
 
 GPUI Fast 的 DynamicTexture 能避免每帧重建图集纹理，但 Windows D3D11 动态纹理实现当前接收 BGRA8 CPU 像素并上传到 D3D11 texture。GPUI Fast 的 WGPU GPU-written texture 路径不能直接等同于 Windows 默认 D3D11 renderer 的能力。
