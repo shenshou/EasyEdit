@@ -5,7 +5,7 @@
 //! crosses to the GPUI STA; raw COM interface wrappers never cross threads.
 
 use std::{
-    sync::mpsc::{self, Receiver, Sender, TryRecvError},
+    sync::{Arc, Mutex, mpsc::{self, Receiver, Sender, TryRecvError}},
     thread::{self, JoinHandle},
 };
 
@@ -77,6 +77,7 @@ enum MediaWorkerCommand {
 #[derive(Clone)]
 pub struct MediaWorkerHandle {
     commands: Sender<MediaWorkerCommand>,
+    failure: Arc<Mutex<Option<String>>>,
 }
 
 impl MediaWorkerHandle {
@@ -86,11 +87,16 @@ impl MediaWorkerHandle {
             .send(MediaWorkerCommand::Resize(width, height))
             .context("sending a resize command to the media worker")
     }
+
+    pub fn failure_reason(&self) -> Option<String> {
+        self.failure.lock().ok().and_then(|failure| failure.clone())
+    }
 }
 
 pub struct MediaWorker {
     commands: Sender<MediaWorkerCommand>,
     events: Receiver<MediaWorkerEvent>,
+    failure: Arc<Mutex<Option<String>>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -100,20 +106,26 @@ impl MediaWorker {
 
         let (command_tx, command_rx) = mpsc::channel();
         let (event_tx, event_rx) = mpsc::channel();
+        let failure = Arc::new(Mutex::new(None));
+        let worker_failure = failure.clone();
         let thread = thread::Builder::new()
             .name("easyedit-media-worker".to_owned())
-            .spawn(move || worker_thread(width, height, command_rx, event_tx))
+            .spawn(move || worker_thread(width, height, command_rx, event_tx, worker_failure))
             .context("starting the media worker thread")?;
 
         Ok(Self {
             commands: command_tx,
             events: event_rx,
+            failure,
             thread: Some(thread),
         })
     }
 
     pub fn handle(&self) -> MediaWorkerHandle {
-        MediaWorkerHandle { commands: self.commands.clone() }
+        MediaWorkerHandle {
+            commands: self.commands.clone(),
+            failure: self.failure.clone(),
+        }
     }
 
     pub fn resize(&self, width: u32, height: u32) -> Result<()> {
@@ -178,10 +190,14 @@ fn worker_thread(
     height: u32,
     commands: Receiver<MediaWorkerCommand>,
     events: Sender<MediaWorkerEvent>,
+    failure: Arc<Mutex<Option<String>>>,
 ) {
     let apartment = match ComMta::initialize() {
         Ok(apartment) => apartment,
         Err(error) => {
+            if let Ok(mut state) = failure.lock() {
+                *state = Some(format!("{error:#}"));
+            }
             let _ = events.send(MediaWorkerEvent::Failed(format!("{error:#}")));
             let _ = events.send(MediaWorkerEvent::Stopped);
             return;
@@ -193,6 +209,9 @@ fn worker_thread(
     drop(apartment);
 
     if let Err(error) = result {
+        if let Ok(mut state) = failure.lock() {
+            *state = Some(format!("{error:#}"));
+        }
         let _ = events.send(MediaWorkerEvent::Failed(format!("{error:#}")));
     }
     let _ = events.send(MediaWorkerEvent::Stopped);
