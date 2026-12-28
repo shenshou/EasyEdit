@@ -36,8 +36,12 @@ use windows::{
 /// producer-owned device domain. The test frame is cleared directly on the GPU;
 /// no CPU pixel buffer or GPUI image-atlas upload is involved.
 pub struct WindowsExternalGpuSurface {
+    /// UI-side device: owns the wrapper visual whose bounds GPUI updates.
     composition_device: IDCompositionDevice,
+    /// Media-side device: owns the child visual and its video content.
+    media_composition_device: IDCompositionDevice,
     visual: IDCompositionVisual,
+    media_visual: IDCompositionVisual,
     clip: IDCompositionRectangleClip,
     hidden_effect: IDCompositionEffectGroup,
     media_device: Rc<MediaGpuDevice>,
@@ -59,7 +63,10 @@ impl WindowsExternalGpuSurface {
 
         let device = media_device.device();
         let dxgi_device: IDXGIDevice = device.cast()?;
+        // Separate the UI and media DirectComposition commit domains.
         let composition_device: IDCompositionDevice =
+            unsafe { DCompositionCreateDevice(&dxgi_device)? };
+        let media_composition_device: IDCompositionDevice =
             unsafe { DCompositionCreateDevice(&dxgi_device)? };
         let dxgi_factory: IDXGIFactory2 =
             unsafe { CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS::default())? };
@@ -94,19 +101,25 @@ impl WindowsExternalGpuSurface {
         unsafe { swap_chain.Present(0, DXGI_PRESENT(0))?; }
 
         let visual: IDCompositionVisual = unsafe { composition_device.CreateVisual()? };
+        let media_visual: IDCompositionVisual = unsafe { media_composition_device.CreateVisual()? };
         let clip: IDCompositionRectangleClip = unsafe { composition_device.CreateRectangleClip()? };
-        let hidden_effect: IDCompositionEffectGroup =
-            unsafe { composition_device.CreateEffectGroup()? };
+        let hidden_effect: IDCompositionEffectGroup = unsafe { composition_device.CreateEffectGroup()? };
         unsafe {
-            visual.SetContent(&swap_chain)?;
+            media_visual.SetContent(&swap_chain)?;
+            // Cross-device visual parenting is supported by DirectComposition.
+            // Each device commits only the properties of the visuals it created.
+            visual.AddVisual(&media_visual, true.into(), None)?;
             visual.SetClip(&clip)?;
             hidden_effect.SetOpacity2(0.0)?;
+            media_composition_device.Commit()?;
             composition_device.Commit()?;
         }
 
         Ok(Self {
             composition_device,
+            media_composition_device,
             visual,
+            media_visual,
             clip,
             hidden_effect,
             media_device,
@@ -240,9 +253,9 @@ impl PlatformSurfaceAttachment for WindowsExternalGpuSurface {
         self.apply_bounds(self.bounds.get())
     }
 
-    // The producer owns a separate DirectComposition device. Rebuilding
-    // GPUI's compositor does not invalidate this visual; GPUI will reinsert
-    // the same visual into its new tree after this callback returns.
+    // The GPUI-facing wrapper belongs to its own DirectComposition device.
+    // The media child visual is owned by media_composition_device and commits
+    // independently. Rebuilding GPUI's compositor does not invalidate either.
     fn compositor_recreated(&self, _platform_context: &dyn std::any::Any) -> Result<()> {
         self.ensure_healthy()?;
         let result = unsafe { self.composition_device.Commit() }.map_err(anyhow::Error::from);
