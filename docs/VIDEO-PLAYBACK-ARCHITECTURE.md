@@ -1,6 +1,6 @@
 # 视频播放与预览呈现架构研究
 
-> 状态：架构研究已形成候选方案；Windows 原型尚未实现和验证。本文件记录决策边界，不代表播放功能已经完成。
+> 状态：Prototype A 的 Windows 代码骨架已加入开发分支，包含 D3D11 静态测试帧、独立 DirectComposition Visual、外部 Surface attachment 和 GPUI 布局定位；尚未完成 Windows 编译及目标机器运行验证。本文件记录决策边界，不代表视频播放功能已经完成。
 
 ## 结论
 
@@ -49,6 +49,31 @@ DirectComposition 文档允许把来自不同 DirectComposition device 的 visua
 - DirectComposition cross-device visual trees：https://learn.microsoft.com/en-us/windows/win32/directcomp/basic-concepts
 - DirectComposition visual SetContent：https://learn.microsoft.com/en-us/windows/win32/api/dcomp/nf-dcomp-idcompositionvisual-setcontent
 - DXGI composition swap chain：https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_2/nf-dxgi1_2-idxgifactory2-createswapchainforcomposition
+
+
+## Prototype A 当前实现边界
+
+开发分支现已加入一个仅在 `target_os = "windows"` 且 `gpui-fast` Feature 下编译的最小验证实现：
+
+- 创建独立 D3D11 Hardware Device 与 Immediate Context。
+- 从该设备创建 DXGI Factory、DirectComposition Device、Composition SwapChain 和外部 Visual。
+- 使用 D3D11 RenderTargetView 清除静态测试颜色，再 Present 到 Composition SwapChain；该测试帧由 GPU 生成，不经过 CPU 像素缓冲区。
+- 实现 `PlatformSurfaceAttachment`，向 GPUI Fast 提供外部 `IDCompositionVisual`，并实现 bounds、parent-origin、visibility 更新。
+- 通过 GPUI `canvas` 的实际布局 bounds 设置外部 Visual 的位置和尺寸；几何更新经过 `WindowCompositionSurface::platform_surface()` 返回的 managed attachment，避免只更新底层对象而导致 GPUI 合成树仍持有旧 bounds。
+- 默认 `gpui-pre` 构建不启用这段 Windows 代码，也不改变默认后端。
+
+这一阶段只验证“外部 D3D11 Composition SwapChain → 外部 DirectComposition Visual → GPUI Fast 合成树”的接入。它尚未接入 FFmpeg，也没有证明播放时钟、解码帧同步、Seek、HDR 或长时间播放稳定性。
+
+### DirectComposition 设备归属
+
+DirectComposition 允许来自不同 DirectComposition Device 的 Visual 出现在同一 Visual Tree 中；这是跨设备组合的关键依据。媒体生产者应在自己的 D3D11 Device 上创建 SwapChain，并从该设备对应的 DXGI Device 创建自己的 DirectComposition Device 和 Visual。不要把“跨设备 Visual 可组合”误解为可以任意混用不同设备创建的 SwapChain、Surface 或其他设备绑定对象。每个生产者应保持自己的 D3D11 / DXGI / DirectComposition 资源归属一致。
+
+GPUI Fast 的外部 attachment 提供 Visual 句柄；GPUI Fast 在窗口合成器重建时调用 attachment 的 `compositor_recreated`。媒体设备仍有效时，外部 Visual 可以继续由其原始设备管理；媒体设备丢失时，媒体层必须重建自己的 D3D11 Device、SwapChain、DirectComposition Device 和 Visual，并通过受控的 attachment 更新/重新注册流程恢复，不能假定 GPUI 会替媒体层重建资源。
+
+参考：
+- Microsoft DirectComposition cross-device visual trees：https://learn.microsoft.com/en-us/windows/win32/directcomp/basic-concepts
+- IDCompositionVisual::AddVisual：https://learn.microsoft.com/en-us/windows/win32/api/dcomp/nf-dcomp-idcompositionvisual-addvisual
+- IDXGIFactory2::CreateSwapChainForComposition：https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_2/nf-dxgi1_2-idxgifactory2-createswapchainforcomposition
 
 ## 不采用动态纹理作为 Windows 硬件解码主路径的原因
 

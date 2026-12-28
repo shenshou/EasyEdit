@@ -1,0 +1,216 @@
+use std::{cell::Cell, rc::Rc};
+
+use anyhow::{Context as _, Result};
+use gpui_kit::{
+    canvas, Bounds, DevicePixels, IntoElement, PlatformSurfaceAttachment, Point,
+    WindowCompositionSurface,
+};
+use windows::{
+    Win32::{
+        Foundation::HMODULE,
+        Graphics::{
+            Direct3D::{
+                D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0,
+                D3D_FEATURE_LEVEL_10_1,
+            },
+            Direct3D11::{
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice,
+                ID3D11Device, ID3D11DeviceContext, ID3D11RenderTargetView, ID3D11Texture2D,
+            },
+            DirectComposition::{
+                DCompositionCreateDevice, IDCompositionDevice, IDCompositionEffectGroup,
+                IDCompositionRectangleClip, IDCompositionVisual,
+            },
+            Dxgi::{
+                Common::{
+                    DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
+                },
+                CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_PRESENT,
+                DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory6, IDXGISwapChain1,
+            },
+        },
+    },
+    core::{IUnknown, Interface},
+};
+
+/// A Windows-only static GPU surface used to validate GPUI Fast composition.
+///
+/// The D3D11 device, DirectComposition device, visual and swap chain share one
+/// producer-owned device domain. The test frame is cleared directly on the GPU;
+/// no CPU pixel buffer or GPUI image-atlas upload is involved.
+pub struct WindowsExternalGpuSurface {
+    composition_device: IDCompositionDevice,
+    visual: IDCompositionVisual,
+    clip: IDCompositionRectangleClip,
+    hidden_effect: IDCompositionEffectGroup,
+    _device: ID3D11Device,
+    _context: ID3D11DeviceContext,
+    _swap_chain: IDXGISwapChain1,
+    bounds: Cell<Bounds<DevicePixels>>,
+    parent_origin: Cell<Point<DevicePixels>>,
+    visible: Cell<bool>,
+}
+
+impl WindowsExternalGpuSurface {
+    pub fn new(width: u32, height: u32) -> Result<Self> {
+        anyhow::ensure!(width > 0 && height > 0, "surface dimensions must be non-zero");
+
+        let mut device = None;
+        let mut context = None;
+        unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&[
+                    D3D_FEATURE_LEVEL_11_1,
+                    D3D_FEATURE_LEVEL_11_0,
+                    D3D_FEATURE_LEVEL_10_1,
+                ]),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )?;
+        }
+        let device: ID3D11Device = device.context("D3D11 device was not created")?;
+        let context: ID3D11DeviceContext =
+            context.context("D3D11 immediate context was not created")?;
+
+        let dxgi_device: IDXGIDevice = device.cast()?;
+        let composition_device: IDCompositionDevice =
+            unsafe { DCompositionCreateDevice(&dxgi_device)? };
+        let dxgi_factory: IDXGIFactory6 =
+            unsafe { CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS::default())? };
+
+        let swap_chain_desc = DXGI_SWAP_CHAIN_DESC1 {
+            Width: width,
+            Height: height,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            Stereo: false.into(),
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            BufferCount: 2,
+            Scaling: DXGI_SCALING_STRETCH,
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+            AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+            Flags: 0,
+        };
+        let swap_chain: IDXGISwapChain1 = unsafe {
+            dxgi_factory.CreateSwapChainForComposition(&device, &swap_chain_desc, None)?
+        };
+
+        let back_buffer: ID3D11Texture2D = unsafe { swap_chain.GetBuffer(0)? };
+        let render_target: ID3D11RenderTargetView =
+            unsafe { device.CreateRenderTargetView(&back_buffer, None)? };
+        unsafe {
+            context.ClearRenderTargetView(&render_target, &[0.08, 0.28, 0.62, 1.0]);
+            context.Flush();
+            swap_chain.Present(1, DXGI_PRESENT(0))?;
+        }
+
+        let visual: IDCompositionVisual = unsafe { composition_device.CreateVisual()? };
+        let clip: IDCompositionRectangleClip =
+            unsafe { composition_device.CreateRectangleClip()? };
+        let hidden_effect: IDCompositionEffectGroup =
+            unsafe { composition_device.CreateEffectGroup()? };
+        unsafe {
+            visual.SetContent(&swap_chain)?;
+            visual.SetClip(&clip)?;
+            hidden_effect.SetOpacity2(0.0)?;
+            composition_device.Commit()?;
+        }
+
+        Ok(Self {
+            composition_device,
+            visual,
+            clip,
+            hidden_effect,
+            _device: device,
+            _context: context,
+            _swap_chain: swap_chain,
+            bounds: Cell::new(Bounds::default()),
+            parent_origin: Cell::new(Point::default()),
+            visible: Cell::new(true),
+        })
+    }
+
+    fn apply_bounds(&self, bounds: Bounds<DevicePixels>) -> Result<()> {
+        let parent_origin = self.parent_origin.get();
+        let x = (bounds.origin.x - parent_origin.x).0 as f32;
+        let y = (bounds.origin.y - parent_origin.y).0 as f32;
+        let width = bounds.size.width.0.max(0) as f32;
+        let height = bounds.size.height.0.max(0) as f32;
+        unsafe {
+            self.visual.SetOffsetX2(x)?;
+            self.visual.SetOffsetY2(y)?;
+            self.clip.SetLeft2(0.0)?;
+            self.clip.SetTop2(0.0)?;
+            self.clip.SetRight2(width)?;
+            self.clip.SetBottom2(height)?;
+            self.composition_device.Commit()?;
+        }
+        self.bounds.set(bounds);
+        Ok(())
+    }
+}
+
+impl PlatformSurfaceAttachment for WindowsExternalGpuSurface {
+    fn set_bounds(&self, bounds: Bounds<DevicePixels>) -> Result<()> {
+        self.apply_bounds(bounds)
+    }
+
+    fn bounds(&self) -> Bounds<DevicePixels> {
+        self.bounds.get()
+    }
+
+    fn set_parent_origin(&self, origin: Point<DevicePixels>) -> Result<()> {
+        self.parent_origin.set(origin);
+        self.apply_bounds(self.bounds.get())
+    }
+
+    fn set_visible(&self, visible: bool) -> Result<()> {
+        if self.visible.get() == visible {
+            return Ok(());
+        }
+        unsafe {
+            if visible {
+                self.visual.SetEffect(None)?;
+            } else {
+                self.visual.SetEffect(&self.hidden_effect)?;
+            }
+            self.composition_device.Commit()?;
+        }
+        self.visible.set(visible);
+        Ok(())
+    }
+
+    fn platform_handle(&self) -> Result<Box<dyn std::any::Any>> {
+        Ok(Box::new(self.visual.cast::<IUnknown>()?))
+    }
+}
+
+/// Positions the external visual from the actual GPUI layout bounds.
+pub fn host(
+    surface: Rc<std::cell::RefCell<Option<WindowCompositionSurface>>>,
+) -> impl IntoElement {
+    canvas(
+        move |bounds, window, _| {
+            if let Some(surface) = surface.borrow().as_ref() {
+                if let Err(error) = surface.platform_surface().and_then(|attachment| {
+                    attachment.set_bounds(bounds.to_device_pixels(window.scale_factor()))
+                }) {
+                    eprintln!("EasyEdit preview surface bounds update failed: {error}");
+                }
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .w_full()
+    .h_64()
+}

@@ -6,6 +6,9 @@ compile_error!("Select a GPUI backend: gpui-pre or gpui-fast.");
 
 use std::path::PathBuf;
 
+#[cfg(all(target_os = "windows", feature = "gpui-fast"))]
+mod windows_gpu_surface;
+
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants},
@@ -23,9 +26,50 @@ struct EasyEditApp {
     import_status: String,
     _import_task: Option<Task<()>>,
     import_cancellation: Option<ProbeCancellation>,
+    preview_status: String,
+    preview_attempted: bool,
+    #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
+    preview_surface: std::rc::Rc<std::cell::RefCell<Option<WindowCompositionSurface>>>,
 }
 
 impl EasyEditApp {
+    #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
+    fn ensure_preview_surface(&mut self, window: &mut Window) {
+        if self.preview_attempted {
+            return;
+        }
+        self.preview_attempted = true;
+
+        let result = (|| -> anyhow::Result<WindowCompositionSurface> {
+            let attachment = std::rc::Rc::new(windows_gpu_surface::WindowsExternalGpuSurface::new(
+                640, 360,
+            )?);
+            let composition = window.enable_window_composition()?;
+            composition.create_external_gpu_surface(attachment)
+        })();
+
+        match result {
+            Ok(surface) => {
+                *self.preview_surface.borrow_mut() = Some(surface);
+                self.preview_status = "DirectComposition 外部 GPU Surface 已创建".to_owned();
+            }
+            Err(error) => {
+                self.preview_status = format!("DirectComposition 原型初始化失败：{error:#}");
+                eprintln!("{}", self.preview_status);
+            }
+        }
+    }
+
+    #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
+    fn preview_surface_element(&self) -> impl IntoElement {
+        windows_gpu_surface::host(self.preview_surface.clone())
+    }
+
+    #[cfg(not(all(target_os = "windows", feature = "gpui-fast")))]
+    fn preview_surface_element(&self) -> impl IntoElement {
+        Label::new("使用 Windows + gpui-fast 实验构建启用外部 GPU Surface 原型。")
+    }
+
     fn choose_media(&mut self, cx: &mut Context<Self>) {
         if let Some(previous) = &self.import_cancellation {
             previous.cancel();
@@ -160,7 +204,9 @@ impl Drop for EasyEditApp {
 }
 
 impl Render for EasyEditApp {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
+        self.ensure_preview_surface(window);
         div()
             .flex()
             .flex_col()
@@ -216,12 +262,11 @@ impl Render for EasyEditApp {
                                     Label::new(format!("{} · {:?}", asset.display_name, asset.kind))
                                 }),
                             ))
-                            .when(self.project.media.len() > 20, |element| {
-                                element.child(Label::new(format!(
-                                    "还有 {} 个素材未显示",
-                                    self.project.media.len() - 20
-                                )))
-                            }),
+                            .child(Label::new(if self.project.media.len() > 20 {
+                                format!("还有 {} 个素材未显示", self.project.media.len() - 20)
+                            } else {
+                                String::new()
+                            })),
                     )
                     .child(
                         div()
@@ -235,7 +280,9 @@ impl Render for EasyEditApp {
                             .items_center()
                             .justify_center()
                             .child(Label::new("预览区域"))
-                            .child(Label::new("媒体预览将在此处显示。")),
+                            .child(Label::new("Prototype A · DirectComposition 外部 GPU Surface"))
+                            .child(Label::new(self.preview_status.clone()))
+                            .child(self.preview_surface_element()),
                     )
                     .child(
                         div()
@@ -298,6 +345,10 @@ fn main() {
                 import_status: "尚未导入媒体".to_owned(),
                 _import_task: None,
                 import_cancellation: None,
+                preview_status: "等待初始化外部 GPU 表面".to_owned(),
+                preview_attempted: false,
+                #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
+                preview_surface: std::rc::Rc::new(std::cell::RefCell::new(None)),
             })
         })
         .detach_and_log_err(cx);
