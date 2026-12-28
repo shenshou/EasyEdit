@@ -186,7 +186,11 @@ impl WindowsExternalGpuSurface {
         // ResizeBuffers and Present remain on the media worker. The UI only
         // sends a size command when the device-pixel dimensions actually change.
         if width > 0 && height > 0 && self.surface_size.get() != (width, height) {
-            self.worker.resize(width, height)?;
+            if let Err(error) = self.worker.resize(width, height) {
+                *self.device_loss.borrow_mut() =
+                    Some(format!("media worker resize command failed: {error:#}"));
+                return Err(error);
+            }
             self.surface_size.set((width, height));
         }
 
