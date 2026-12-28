@@ -113,8 +113,8 @@ impl WindowsExternalGpuSurface {
     }
 
     fn ensure_healthy(&self) -> Result<()> {
-        if let Some(reason) = self.device_loss.borrow().as_ref() {
-            anyhow::bail!("external GPU surface is unavailable after device loss: {reason}");
+        if let Some(reason) = self.fault_reason() {
+            anyhow::bail!("external GPU surface is unavailable: {reason}");
         }
         Ok(())
     }
@@ -145,11 +145,14 @@ impl WindowsExternalGpuSurface {
     }
 
     pub fn fault_reason(&self) -> Option<String> {
-        self.device_loss.borrow().clone()
+        self.device_loss
+            .borrow()
+            .clone()
+            .or_else(|| self.worker.failure_reason())
     }
 
     fn is_faulted(&self) -> bool {
-        self.device_loss.borrow().is_some()
+        self.fault_reason().is_some()
     }
 
     fn apply_bounds(&self, bounds: Bounds<DevicePixels>) -> Result<()> {
