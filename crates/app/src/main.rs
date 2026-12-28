@@ -6,6 +6,8 @@ compile_error!("Select a GPUI backend: gpui-pre or gpui-fast.");
 
 use std::path::PathBuf;
 
+use anyhow::Context as _;
+
 #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
 mod windows_gpu_surface;
 
@@ -50,7 +52,11 @@ impl EasyEditApp {
             }
         }
 
-        let result = (|| -> anyhow::Result<(WindowCompositionSurface, std::rc::Rc<windows_gpu_surface::WindowsExternalGpuSurface>)> {
+        let result = (|| {
+            -> anyhow::Result<(
+                WindowCompositionSurface,
+                std::rc::Rc<windows_gpu_surface::WindowsExternalGpuSurface>,
+            )> {
             let attachment = std::rc::Rc::new(windows_gpu_surface::WindowsExternalGpuSurface::new(
                 640, 360,
             )?);
@@ -64,7 +70,8 @@ impl EasyEditApp {
                 }
             }
 
-            Ok((replacement, attachment))
+                Ok((replacement, attachment))
+            }
         })();
 
         match result {
