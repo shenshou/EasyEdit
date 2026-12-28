@@ -120,9 +120,16 @@ impl EasyEditApp {
                 view.import_cancellation = None;
                 view.import_status = format!(
                     "{}：新增 {added} 个，重复 {duplicates} 个，失败 {} 个。{}",
-                    if cancelled { "导入已取消" } else { "导入完成" },
+                    if cancelled {
+                        "导入已取消"
+                    } else {
+                        "导入完成"
+                    },
                     failures.len(),
-                    failures.first().map(|error| format!(" 首个错误：{error}")).unwrap_or_default()
+                    failures
+                        .first()
+                        .map(|error| format!(" 首个错误：{error}"))
+                        .unwrap_or_default()
                 );
                 cx.notify();
             });
@@ -187,28 +194,22 @@ impl Render for EasyEditApp {
                                         this.choose_media(cx);
                                     })),
                             )
-                            .child(
-                                Button::new("cancel-import")
-                                    .label("取消导入")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.cancel_import(cx);
-                                    })),
-                            )
+                            .child(Button::new("cancel-import").label("取消导入").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.cancel_import(cx);
+                                }),
+                            ))
                             .child(Label::new(format!(
                                 "已导入 {} 个素材",
                                 self.project.media.len()
                             )))
                             .child(Label::new(self.import_status.clone()))
                             .child(Label::new("媒体探测在后台执行，不会阻塞界面。"))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .children(self.project.media.iter().take(20).map(|asset| {
-                                        Label::new(format!("{} · {:?}", asset.display_name, asset.kind))
-                                    })),
-                            )
+                            .child(div().flex().flex_col().gap_1().children(
+                                self.project.media.iter().take(20).map(|asset| {
+                                    Label::new(format!("{} · {:?}", asset.display_name, asset.kind))
+                                }),
+                            ))
                             .when(self.project.media.len() > 20, |element| {
                                 element.child(Label::new(format!(
                                     "还有 {} 个素材未显示",

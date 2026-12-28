@@ -31,8 +31,7 @@ pub struct FrameRate {
 
 impl FrameRate {
     pub fn as_f64(self) -> Option<f64> {
-        (self.denominator != 0)
-            .then_some(self.numerator as f64 / self.denominator as f64)
+        (self.denominator != 0).then_some(self.numerator as f64 / self.denominator as f64)
     }
 }
 
@@ -127,7 +126,9 @@ impl Project {
     /// Windows paths are compared case-insensitively; other platforms use
     /// their native case-sensitive comparison.
     pub fn find_media_by_path(&self, path: &str) -> Option<&MediaAsset> {
-        self.media.iter().find(|asset| paths_equal(&asset.path, path))
+        self.media
+            .iter()
+            .find(|asset| paths_equal(&asset.path, path))
     }
 
     /// Adds an asset unless its normalized path is already present.

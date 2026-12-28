@@ -216,9 +216,7 @@ fn read_all(mut reader: impl Read) -> io::Result<Vec<u8>> {
     Ok(output)
 }
 
-fn join_reader(
-    reader: thread::JoinHandle<io::Result<Vec<u8>>>,
-) -> Result<Vec<u8>, ProbeError> {
+fn join_reader(reader: thread::JoinHandle<io::Result<Vec<u8>>>) -> Result<Vec<u8>, ProbeError> {
     let output = reader
         .join()
         .map_err(|_| ProbeError::OutputReaderPanicked)?
@@ -228,10 +226,7 @@ fn join_reader(
 
 /// Inspects a media file and creates a project-ready asset with normalized metadata.
 /// The returned path is absolute and canonicalized, making later project relinking explicit.
-pub fn import_media(
-    ffprobe_path: &Path,
-    media_path: &Path,
-) -> Result<MediaAsset, ProbeError> {
+pub fn import_media(ffprobe_path: &Path, media_path: &Path) -> Result<MediaAsset, ProbeError> {
     import_media_with_options(
         ffprobe_path,
         media_path,
@@ -299,20 +294,22 @@ fn build_asset(
                 .avg_frame_rate
                 .as_deref()
                 .and_then(parse_frame_rate)
-                .or_else(|| {
-                    stream
-                        .r_frame_rate
-                        .as_deref()
-                        .and_then(parse_frame_rate)
-                }),
-            sample_rate: stream.sample_rate.as_deref().and_then(|value| value.parse().ok()),
+                .or_else(|| stream.r_frame_rate.as_deref().and_then(parse_frame_rate)),
+            sample_rate: stream
+                .sample_rate
+                .as_deref()
+                .and_then(|value| value.parse().ok()),
             channels: stream.channels,
             channel_layout: stream.channel_layout.clone(),
         })
         .collect();
 
-    let has_video = streams.iter().any(|stream| stream.kind == MediaStreamKind::Video);
-    let has_audio = streams.iter().any(|stream| stream.kind == MediaStreamKind::Audio);
+    let has_video = streams
+        .iter()
+        .any(|stream| stream.kind == MediaStreamKind::Video);
+    let has_audio = streams
+        .iter()
+        .any(|stream| stream.kind == MediaStreamKind::Audio);
     let duration_ms = probe
         .format
         .as_ref()
@@ -401,7 +398,10 @@ mod tests {
         assert_eq!(result.streams[0].codec_name.as_deref(), Some("h264"));
         assert_eq!(result.streams[0].width, Some(1920));
         assert_eq!(
-            result.format.as_ref().and_then(|format| format.duration.as_deref()),
+            result
+                .format
+                .as_ref()
+                .and_then(|format| format.duration.as_deref()),
             Some("12.500000")
         );
     }
