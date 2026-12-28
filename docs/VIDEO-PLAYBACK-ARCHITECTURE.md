@@ -57,7 +57,7 @@ DirectComposition 文档允许把来自不同 DirectComposition device 的 visua
 
 - 创建独立 D3D11 Hardware Device 与 Immediate Context。
 - 从该设备创建 DXGI Factory、DirectComposition Device、Composition SwapChain 和外部 Visual。
-- 使用 D3D11 RenderTargetView 清除静态测试颜色，再 Present 到 Composition SwapChain；该测试帧由 GPU 生成，不经过 CPU 像素缓冲区。
+- 使用 D3D11 RenderTargetView 清除静态测试颜色，再以非等待式 `Present(0)` 提交到 Composition SwapChain；该测试帧由 GPU 生成，不经过 CPU 像素缓冲区。
 - Composition SwapChain 根据预览区域实际设备像素尺寸按需 ResizeBuffers，仅在宽高变化时重新分配缓冲区；不通过 CPU 读回/上传实现缩放。
 - 实现 `PlatformSurfaceAttachment`，向 GPUI Fast 提供外部 `IDCompositionVisual`，并实现 bounds、parent-origin、visibility 更新。
 - 通过 GPUI `canvas` 的实际布局 bounds 设置外部 Visual 的位置和尺寸；几何更新经过 `WindowCompositionSurface::platform_surface()` 返回的 managed attachment，避免只更新底层对象而导致 GPUI 合成树仍持有旧 bounds。

@@ -109,7 +109,7 @@ impl WindowsExternalGpuSurface {
         unsafe {
             context.ClearRenderTargetView(&render_target, &[0.08, 0.28, 0.62, 1.0]);
             context.Flush();
-            swap_chain.Present(1, DXGI_PRESENT(0))?;
+            swap_chain.Present(0, DXGI_PRESENT(0))?;
         }
 
         let visual: IDCompositionVisual = unsafe { composition_device.CreateVisual()? };
@@ -177,7 +177,7 @@ impl WindowsExternalGpuSurface {
                 self.context
                     .ClearRenderTargetView(&render_target, &[0.08, 0.28, 0.62, 1.0]);
                 self.context.Flush();
-                self.swap_chain.Present(1, DXGI_PRESENT(0))?;
+                self.swap_chain.Present(0, DXGI_PRESENT(0))?;
             }
             self.swap_chain_size.set((width, height));
         }
