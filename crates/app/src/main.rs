@@ -118,15 +118,21 @@ impl EasyEditApp {
 
         if self.preview_attempted || self.preview_worker_starting {
             if let Some(worker) = &self.preview_worker {
-                if let Ok(Some(event)) = worker.try_recv_event() {
-                    match event {
-                        MediaWorkerEvent::Failed(error) => {
-                            self.preview_status = format!("媒体 GPU Worker 失败：{error}");
-                        }
-                        MediaWorkerEvent::Stopped => {
-                            self.preview_status = "媒体 GPU Worker 已停止".to_owned();
-                        }
-                        MediaWorkerEvent::Ready(_) => {}
+                match worker.try_recv_event() {
+                    Ok(Some(MediaWorkerEvent::Failed(error))) => {
+                        self.preview_status = format!("媒体 GPU Worker 失败：{error}");
+                    }
+                    Ok(Some(MediaWorkerEvent::Stopped)) => {
+                        self.preview_status = worker
+                            .handle()
+                            .failure_reason()
+                            .map(|reason| format!("媒体 GPU Worker 已停止：{reason}"))
+                            .unwrap_or_else(|| "媒体 GPU Worker 已停止".to_owned());
+                    }
+                    Ok(Some(MediaWorkerEvent::Ready(_))) | Ok(None) => {}
+                    Err(error) => {
+                        self.preview_status =
+                            format!("媒体 GPU Worker 事件通道断开：{error:#}");
                     }
                 }
             }
