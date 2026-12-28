@@ -19,11 +19,10 @@ use gpui_kit::component::{
 use gpui_kit::*;
 
 use easyedit_core::Project;
-use easyedit_media::{
-    MediaWorker, MediaWorkerEvent, ProbeCancellation, ProbeError, ProbeOptions,
-    import_media_with_options,
-};
+use easyedit_media::{ProbeCancellation, ProbeError, ProbeOptions, import_media_with_options};
 
+#[cfg(all(target_os = "windows", feature = "gpui-fast"))]
+use easyedit_media::{MediaWorker, MediaWorkerEvent};
 #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
 use windows::Win32::Graphics::DirectComposition::IDCompositionVisual;
 use easyedit_portable::PortablePaths;
