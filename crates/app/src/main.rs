@@ -71,6 +71,7 @@ impl EasyEditApp {
             }
 
             *self.preview_surface.borrow_mut() = None;
+            self._preview_task = None;
             self.preview_worker.take();
             self.preview_attachment = None;
             self.preview_media_visual = None;

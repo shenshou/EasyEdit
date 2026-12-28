@@ -111,13 +111,13 @@ DirectComposition 的线程规则不同：其 API 可从多个线程调用，但
 
 Rust windows 0.62.2 对应的 `IDCompositionVisual::AddVisual` 投影使用 Rust `bool` 参数（而非 Win32 `BOOL`），调用点按该生成签名传递。
 
-DirectComposition 双事务域已落实到 Prototype A 的静态 GPU Surface：GPUI-facing attachment 暴露 UI 侧 wrapper Visual；其子级 media Visual 与 wrapper 来自两个独立的 DirectComposition device。SwapChain 仍由 D3D11 媒体设备创建，并作为 media Visual 的内容。GPUI 的 bounds、clip、visibility 与 compositor-recreated 提交只操作 wrapper 所属的 UI device；媒体内容更新则由 media device 提交。当前两套 device 仍在 GPUI 窗口线程创建和驱动，尚未迁移到独立 worker，因此这一步只验证并建立了提交域边界，并不代表已经实现并发呈现。
+DirectComposition 双提交域现已与媒体 worker 分离：GPUI-facing attachment 在窗口线程创建独立 D3D11/UI DirectComposition device 和 wrapper Visual；媒体 worker 在线程内创建自己的 D3D11 device、media DirectComposition device、child Visual 与 Composition SwapChain。UI 通过 COM marshaling 取得 child Visual proxy 并执行跨设备 AddVisual。GPUI 的 bounds、clip、visibility 与 compositor-recreated 提交只操作 UI wrapper；SwapChain resize、测试帧绘制与 Present 只在 media worker 执行。该代码路径尚未在 Windows 目标机验证 COM marshaling、跨设备视觉树与并发呈现行为。
 
 专用 worker 的目标结构是在此基础上把 D3D11 device、swap chain、媒体侧 DirectComposition device 与 media Visual 的所有权整体迁移到媒体 worker；GPUI/UI 侧继续持有独立 device 和 wrapper Visual，媒体 Visual 作为跨设备子树接入 wrapper。双方只提交各自创建的 Visual，避免 UI 布局提交与视频生产者提交争用同一 DComp batch，同时保留 GPUI 管理最终 UI 层级的能力。
 
 仍需在 Windows 实机验证跨设备父子 Visual 组合、层级顺序、裁剪、隐藏/显示、窗口重建、设备丢失恢复及 worker 线程间 COM 接口传递/生命周期；尤其不能把 DirectComposition 的跨设备树支持误解为 D3D11 immediate context 或 DXGI SwapChain 可无条件跨线程并发调用。
 
-媒体 worker 与 GPUI 线程若处于不同 COM apartment，不能把 windows-rs 的 COM wrapper 或裸接口指针直接塞进普通 channel。线程边界应通过 `CoMarshalInterThreadInterfaceInStream` 在生产者侧封送 `IDCompositionVisual`（以及必要时的 DXGI interface），由接收线程调用 `CoGetInterfaceAndReleaseStream` 取得本 apartment 的接口引用；两端分别初始化并按对应 apartment model 清理 COM。封送流是专门用于同进程线程间传递的对象，不应将普通 `IStream`/COM wrapper 泛化标记为 `Send`。
+媒体 worker 与 GPUI 线程处于不同 COM apartment，不能把 windows-rs 的 COM wrapper 或裸接口指针直接塞进普通 channel。当前代码通过 `CoMarshalInterThreadInterfaceInStream` 在生产者侧封送 `IDCompositionVisual`，由 GPUI STA 调用 `CoGetInterfaceAndReleaseStream` 取得本 apartment 的 Visual proxy；worker 线程以 MTA 初始化，GPUI Fast 0.1.24 窗口线程由 `OleInitialize` 初始化为 STA。windows-rs 将 `IStream` 标记为 `!Send`，因此仅对私有 `MarshaledVisual` 包装做局部 `unsafe impl Send`，并限制其构造只能来自 COM 封送 API；不对普通 `IStream` 或其他 COM wrapper 泛化标记 `Send`。
 
 微软文档：
 - https://learn.microsoft.com/en-us/windows/win32/api/combaseapi/nf-combaseapi-comarshalinterthreadinterfaceinstream
@@ -201,7 +201,7 @@ Prototype B 应使用有界 in-flight frame slots：每个 slot 持有对应的 
 - FFmpeg AVD3D11VADeviceContext：lock/unlock 回调保护 FFmpeg 对 device_context/video_context 的访问，但不保护解码器状态：https://ffmpeg.org/doxygen/trunk/structAVD3D11VADeviceContext.html
 
 
-**Prototype A 的局部同步封装：**静态 Surface 现在持有从 Immediate Context 查询到的 `ID3D11Multithread` 接口，并以 RAII guard 包围 Clear/Flush 命令组，确保所有退出路径都调用 `Leave()`。这只是把当前预览生产者纳入同一 runtime lock 的第一步；FFmpeg D3D11VA 的 `lock/unlock` callbacks 尚未接入，因此不能宣称跨组件同步已经完成。下一步应把 D3D11 Device/Context/Multithread 的所有权从窗口 Surface 拆到媒体设备对象，避免解码器依赖一个 UI Surface 的生命周期。
+**当前 D3D11 同步边界：**MediaGpuDevice 在媒体 worker 内创建 D3D11 Device/Immediate Context/ID3D11Multithread，并以线程亲和标记禁止将 owner 移出 worker。worker 内的静态帧绘制通过 RAII guard 包围 Immediate Context 命令组。FFmpeg D3D11VA 的 lock/unlock callbacks 尚未接入；后续接入 FFmpeg 时仍需让回调与应用命令共享同一个递归 D3D11 临界区。
 
 ## Rust FFmpeg 绑定策略
 
@@ -306,6 +306,4 @@ GPUI Fast 的 DynamicTexture 能避免每帧重建图集纹理，但 Windows D3D
 
 ### 当前集成边界
 
-该 worker 模块已实现并导出，但尚未接入 GPUI 预览 Surface。现有 Prototype A 仍使用原窗口线程创建的静态测试 Surface；因此不能把当前应用描述为已经完成媒体 GPU worker 迁移。下一步是将 WindowsExternalGpuSurface 改为只创建 UI wrapper Visual，并在 GPUI STA 中接收/解封送 worker 的 child Visual；随后把尺寸变化转成 worker Resize 命令，并将 worker 的生命周期接入窗口关闭和预览重建路径。
-
-当前 worker 只负责静态测试帧与 surface 生命周期，不包含 FFmpeg、视频处理器、音频、播放时钟或解码队列。Windows 编译与真实设备运行仍待验证。
+该 worker 已接入 GPUI Fast 预览 Surface：窗口线程创建独立 UI wrapper Visual，接收并解封送 media child Visual；布局尺寸变化通过 Resize 命令发送到 worker。worker 的启动、失败事件、显式重建和 join-on-drop 已接入应用状态。当前 worker 只负责静态测试帧与 surface 生命周期，不包含 FFmpeg、视频处理器、音频、播放时钟或解码队列。Windows 编译与真实设备运行仍待验证；窗口关闭时 GPUI composition 与 view 的最终析构顺序仍需实机确认，不能仅凭 Rust 字段顺序推断平台 attachment 已先从窗口树摘除。

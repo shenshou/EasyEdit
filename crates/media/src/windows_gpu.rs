@@ -1,8 +1,8 @@
 //! Windows D3D11 device ownership for the media subsystem.
 //!
-//! The current prototype deliberately keeps the immediate context thread-confined.
-//! A future playback worker must own this object and its DXGI presentation work on
-//! that same worker; the UI must not concurrently use the immediate context.
+//! The dedicated Windows MediaWorker constructs this owner on its own thread.
+//! The owner remains deliberately !Send/!Sync; callers must not move its COM
+//! interfaces or immediate context to the GPUI window thread.
 
 use std::{marker::PhantomData, rc::Rc};
 
