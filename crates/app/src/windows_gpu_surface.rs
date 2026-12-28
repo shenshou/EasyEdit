@@ -10,7 +10,7 @@ use windows::{
         Foundation::HMODULE,
         Graphics::{
             Direct3D::{
-                D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0,
+                D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0,
                 D3D_FEATURE_LEVEL_10_1,
             },
             Direct3D11::{
@@ -23,11 +23,13 @@ use windows::{
             },
             Dxgi::{
                 Common::{
-                    DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
+                    DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN,
+                    DXGI_SAMPLE_DESC,
                 },
                 CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_PRESENT,
-                DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-                DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory6, IDXGISwapChain1,
+                DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
+                DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory2, IDXGISwapChain1,
             },
         },
     },
@@ -44,9 +46,10 @@ pub struct WindowsExternalGpuSurface {
     visual: IDCompositionVisual,
     clip: IDCompositionRectangleClip,
     hidden_effect: IDCompositionEffectGroup,
-    _device: ID3D11Device,
-    _context: ID3D11DeviceContext,
-    _swap_chain: IDXGISwapChain1,
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
+    swap_chain: IDXGISwapChain1,
+    swap_chain_size: Cell<(u32, u32)>,
     bounds: Cell<Bounds<DevicePixels>>,
     parent_origin: Cell<Point<DevicePixels>>,
     visible: Cell<bool>,
@@ -65,7 +68,6 @@ impl WindowsExternalGpuSurface {
                 HMODULE::default(),
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                 Some(&[
-                    D3D_FEATURE_LEVEL_11_1,
                     D3D_FEATURE_LEVEL_11_0,
                     D3D_FEATURE_LEVEL_10_1,
                 ]),
@@ -82,7 +84,7 @@ impl WindowsExternalGpuSurface {
         let dxgi_device: IDXGIDevice = device.cast()?;
         let composition_device: IDCompositionDevice =
             unsafe { DCompositionCreateDevice(&dxgi_device)? };
-        let dxgi_factory: IDXGIFactory6 =
+        let dxgi_factory: IDXGIFactory2 =
             unsafe { CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS::default())? };
 
         let swap_chain_desc = DXGI_SWAP_CHAIN_DESC1 {
@@ -131,9 +133,10 @@ impl WindowsExternalGpuSurface {
             visual,
             clip,
             hidden_effect,
-            _device: device,
-            _context: context,
-            _swap_chain: swap_chain,
+            device,
+            context,
+            swap_chain,
+            swap_chain_size: Cell::new((width, height)),
             bounds: Cell::new(Bounds::default()),
             parent_origin: Cell::new(Point::default()),
             visible: Cell::new(true),
@@ -144,15 +147,39 @@ impl WindowsExternalGpuSurface {
         let parent_origin = self.parent_origin.get();
         let x = (bounds.origin.x - parent_origin.x).0 as f32;
         let y = (bounds.origin.y - parent_origin.y).0 as f32;
-        let width = bounds.size.width.0.max(0) as f32;
-        let height = bounds.size.height.0.max(0) as f32;
+        let width = bounds.size.width.0.max(0) as u32;
+        let height = bounds.size.height.0.max(0) as u32;
+
+        // Match the composition swap chain to the host region in device pixels.
+        // Resize only when its integer dimensions change, not on every redraw.
+        if width > 0 && height > 0 && self.swap_chain_size.get() != (width, height) {
+            unsafe {
+                self.swap_chain.ResizeBuffers(
+                    0,
+                    width,
+                    height,
+                    DXGI_FORMAT_UNKNOWN,
+                    DXGI_SWAP_CHAIN_FLAG(0),
+                )?;
+            }
+            let back_buffer: ID3D11Texture2D = unsafe { self.swap_chain.GetBuffer(0)? };
+            let render_target: ID3D11RenderTargetView =
+                unsafe { self.device.CreateRenderTargetView(&back_buffer, None)? };
+            unsafe {
+                self.context.ClearRenderTargetView(&render_target, &[0.08, 0.28, 0.62, 1.0]);
+                self.context.Flush();
+                self.swap_chain.Present(1, DXGI_PRESENT(0))?;
+            }
+            self.swap_chain_size.set((width, height));
+        }
+
         unsafe {
             self.visual.SetOffsetX2(x)?;
             self.visual.SetOffsetY2(y)?;
             self.clip.SetLeft2(0.0)?;
             self.clip.SetTop2(0.0)?;
-            self.clip.SetRight2(width)?;
-            self.clip.SetBottom2(height)?;
+            self.clip.SetRight2(width as f32)?;
+            self.clip.SetBottom2(height as f32)?;
             self.composition_device.Commit()?;
         }
         self.bounds.set(bounds);
