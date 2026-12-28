@@ -9,10 +9,7 @@ use windows::{
     Win32::{
         Foundation::HMODULE,
         Graphics::{
-            Direct3D::{
-                D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0,
-                D3D_FEATURE_LEVEL_10_1,
-            },
+            Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0},
             Direct3D11::{
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice,
                 ID3D11Device, ID3D11DeviceContext, ID3D11RenderTargetView, ID3D11Texture2D,
@@ -26,9 +23,8 @@ use windows::{
                     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN,
                     DXGI_SAMPLE_DESC,
                 },
-                CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_PRESENT,
-                DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
-                DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_PRESENT, DXGI_SCALING_STRETCH,
+                DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
                 DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory2, IDXGISwapChain1,
             },
         },
@@ -57,7 +53,10 @@ pub struct WindowsExternalGpuSurface {
 
 impl WindowsExternalGpuSurface {
     pub fn new(width: u32, height: u32) -> Result<Self> {
-        anyhow::ensure!(width > 0 && height > 0, "surface dimensions must be non-zero");
+        anyhow::ensure!(
+            width > 0 && height > 0,
+            "surface dimensions must be non-zero"
+        );
 
         let mut device = None;
         let mut context = None;
@@ -67,10 +66,7 @@ impl WindowsExternalGpuSurface {
                 D3D_DRIVER_TYPE_HARDWARE,
                 HMODULE::default(),
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                Some(&[
-                    D3D_FEATURE_LEVEL_11_0,
-                    D3D_FEATURE_LEVEL_10_1,
-                ]),
+                Some(&[D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1]),
                 D3D11_SDK_VERSION,
                 Some(&mut device),
                 None,
@@ -103,9 +99,8 @@ impl WindowsExternalGpuSurface {
             AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
             Flags: 0,
         };
-        let swap_chain: IDXGISwapChain1 = unsafe {
-            dxgi_factory.CreateSwapChainForComposition(&device, &swap_chain_desc, None)?
-        };
+        let swap_chain: IDXGISwapChain1 =
+            unsafe { dxgi_factory.CreateSwapChainForComposition(&device, &swap_chain_desc, None)? };
 
         let back_buffer: ID3D11Texture2D = unsafe { swap_chain.GetBuffer(0)? };
         let render_target: ID3D11RenderTargetView =
@@ -117,8 +112,7 @@ impl WindowsExternalGpuSurface {
         }
 
         let visual: IDCompositionVisual = unsafe { composition_device.CreateVisual()? };
-        let clip: IDCompositionRectangleClip =
-            unsafe { composition_device.CreateRectangleClip()? };
+        let clip: IDCompositionRectangleClip = unsafe { composition_device.CreateRectangleClip()? };
         let hidden_effect: IDCompositionEffectGroup =
             unsafe { composition_device.CreateEffectGroup()? };
         unsafe {
@@ -166,7 +160,8 @@ impl WindowsExternalGpuSurface {
             let render_target: ID3D11RenderTargetView =
                 unsafe { self.device.CreateRenderTargetView(&back_buffer, None)? };
             unsafe {
-                self.context.ClearRenderTargetView(&render_target, &[0.08, 0.28, 0.62, 1.0]);
+                self.context
+                    .ClearRenderTargetView(&render_target, &[0.08, 0.28, 0.62, 1.0]);
                 self.context.Flush();
                 self.swap_chain.Present(1, DXGI_PRESENT(0))?;
             }
@@ -223,9 +218,7 @@ impl PlatformSurfaceAttachment for WindowsExternalGpuSurface {
 }
 
 /// Positions the external visual from the actual GPUI layout bounds.
-pub fn host(
-    surface: Rc<std::cell::RefCell<Option<WindowCompositionSurface>>>,
-) -> impl IntoElement {
+pub fn host(surface: Rc<std::cell::RefCell<Option<WindowCompositionSurface>>>) -> impl IntoElement {
     canvas(
         move |bounds, window, _| {
             if let Some(surface) = surface.borrow().as_ref() {
