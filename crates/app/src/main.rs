@@ -64,7 +64,11 @@ impl EasyEditApp {
 
             if let Some(previous) = self.preview_surface.borrow().as_ref() {
                 if let Err(error) = composition.remove_surface(previous.id()) {
-                    composition.remove_surface(replacement.id()).ok();
+                    if let Err(cleanup_error) = composition.remove_surface(replacement.id()) {
+                        eprintln!(
+                            "EasyEdit could not roll back replacement preview surface: {cleanup_error:#}"
+                        );
+                    }
                     return Err(error).context("removing the previous preview surface");
                 }
             }
@@ -93,6 +97,21 @@ impl EasyEditApp {
     #[cfg(not(all(target_os = "windows", feature = "gpui-fast")))]
     fn preview_surface_element(&self) -> impl IntoElement {
         Label::new("使用 Windows + gpui-fast 实验构建启用外部 GPU Surface 原型。")
+    }
+
+    #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
+    fn preview_rebuild_control(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        Button::new("rebuild-preview")
+            .label("重建预览表面")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.preview_retry_requested = true;
+                cx.notify();
+            }))
+    }
+
+    #[cfg(not(all(target_os = "windows", feature = "gpui-fast")))]
+    fn preview_rebuild_control(&self, _cx: &mut Context<Self>) -> impl IntoElement {
+        Label::new("当前构建未启用可重建的 Windows GPUI Fast 预览表面。")
     }
 
     fn choose_media(&mut self, cx: &mut Context<Self>) {
@@ -308,14 +327,7 @@ impl Render for EasyEditApp {
                             .child(Label::new("Prototype A · DirectComposition 外部 GPU Surface"))
                             .child(Label::new(self.preview_status.clone()))
                             .child(self.preview_surface_element())
-                            .child(
-                                Button::new("rebuild-preview")
-                                    .label("重建预览表面")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.preview_retry_requested = true;
-                                        cx.notify();
-                                    })),
-                            ),
+                            .child(self.preview_rebuild_control(cx)),
                     )
                     .child(
                         div()
