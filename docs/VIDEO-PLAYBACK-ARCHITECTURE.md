@@ -56,7 +56,7 @@ DirectComposition 文档允许把来自不同 DirectComposition device 的 visua
 开发分支现已加入一个仅在 `target_os = "windows"` 且 `gpui-fast` Feature 下编译的最小验证实现：
 
 - 创建独立 D3D11 Hardware Device 与 Immediate Context。
-- 从该设备创建 DXGI Factory、DirectComposition Device、Composition SwapChain 和外部 Visual。
+- 在媒体 worker 内从媒体 D3D11 Device 创建 DXGI Factory、DirectComposition Device、Composition SwapChain 和 child Visual；GPUI 窗口线程使用独立 UI D3D11/DirectComposition device 创建 wrapper Visual。
 - 使用 D3D11 RenderTargetView 清除静态测试颜色，再以非等待式 `Present(0)` 提交到 Composition SwapChain；该测试帧由 GPU 生成，不经过 CPU 像素缓冲区。
 - Composition SwapChain 根据预览区域实际设备像素尺寸按需 ResizeBuffers，仅在宽高变化时重新分配缓冲区；不通过 CPU 读回/上传实现缩放。
 - 实现 `PlatformSurfaceAttachment`，向 GPUI Fast 提供外部 `IDCompositionVisual`，并实现 bounds、parent-origin、visibility 更新。
@@ -70,7 +70,7 @@ DirectComposition 文档允许把来自不同 DirectComposition device 的 visua
 
 DirectComposition 允许来自不同 DirectComposition Device 的 Visual 出现在同一 Visual Tree 中；这是跨设备组合的关键依据。媒体生产者应在自己的 D3D11 Device 上创建 SwapChain，并从该设备对应的 DXGI Device 创建自己的 DirectComposition Device 和 Visual。不要把“跨设备 Visual 可组合”误解为可以任意混用不同设备创建的 SwapChain、Surface 或其他设备绑定对象。每个生产者应保持自己的 D3D11 / DXGI / DirectComposition 资源归属一致。
 
-GPUI Fast 的外部 attachment 提供 Visual 句柄；GPUI Fast 在窗口合成器重建时调用 attachment 的 `compositor_recreated`。当前 Prototype A 显式实现该回调：由于外部 Visual 属于独立的生产者 DirectComposition Device，GPUI compositor 重建本身不会使该 Visual 失效；回调先提交生产者设备，再由 GPUI 将同一个 Visual 插入新合成树。这个处理只覆盖 GPUI compositor 重建，不覆盖生产者 D3D11 device removal。媒体设备丢失时，媒体层仍必须重建自己的 D3D11 Device、SwapChain、DirectComposition Device 和 Visual，并通过受控的 attachment 更新/重新注册流程恢复，不能假定 GPUI 会替媒体层重建资源。
+GPUI Fast 的外部 attachment 提供 UI wrapper Visual 句柄；GPUI Fast 在窗口合成器重建时调用 attachment 的 `compositor_recreated`。当前实现只提交 wrapper 所属的 UI DirectComposition device，再由 GPUI 重新取得同一个 wrapper Visual 并插入新合成树。媒体 child Visual、SwapChain 和媒体 D3D11 device 独立于 GPUI compositor。这个处理只覆盖 GPUI compositor 重建，不覆盖媒体 worker 的 D3D11 device removal；媒体 worker 设备丢失时仍须停止旧 worker、移除旧 attachment，再重建媒体设备域与 Visual。
 
 参考：
 - Microsoft DirectComposition cross-device visual trees：https://learn.microsoft.com/en-us/windows/win32/directcomp/basic-concepts
@@ -79,17 +79,17 @@ GPUI Fast 的外部 attachment 提供 Visual 句柄；GPUI Fast 在窗口合成�
 
 ### D3D11 设备丢失与预览表面重建
 
-Prototype A 在交换链调整、Present 或 DirectComposition 更新返回错误后检查设备移除状态。若 HRESULT 指向 `DXGI_ERROR_DEVICE_REMOVED`、`DXGI_ERROR_DEVICE_RESET`、`DXGI_ERROR_DEVICE_HUNG` 或 `DXGI_ERROR_DRIVER_INTERNAL_ERROR`，或 `ID3D11Device::GetDeviceRemovedReason` 确认设备已失效，attachment 会记录首次故障原因并停止后续 GPU 表面更新，避免在已失效设备上持续提交命令。
+UI attachment 会检查自身 D3D11/UI DirectComposition 设备的错误；媒体 worker 另通过共享的失败状态与事件通道报告媒体 D3D11/DXGI/Resize/Present 故障。任一侧故障后，host 停止重复提交布局/尺寸命令，并保留显式重建入口。worker 设备丢失状态尚未在真实驱动环境验证。
 
 当前原型采用**显式重建**而不是在原 attachment 内替换资源：
 1. 用户可通过预览区域的“重建预览表面”操作请求重新初始化。
-2. 应用创建一套新的 D3D11 Device、DirectComposition Device、Visual 和 Composition SwapChain。
+2. 应用启动新的媒体 worker，由 worker 在自己的线程内创建 D3D11 Device、DirectComposition Device、child Visual 和 Composition SwapChain；UI 线程创建新的 wrapper Visual 并接入新的 child Visual proxy。
 3. 新 surface 成功注册后，再通过 `WindowComposition::remove_surface` 移除旧 surface；若移除旧 surface 失败，则尝试移除新 surface，保留旧状态供诊断。
 4. GPUI 的 composition order 同步负责将新 Visual 放入合成树。旧 attachment 随旧 surface 移除而释放。旧 attachment 即使已故障，也会在 `set_visible(false)` 时跳过失效 COM 设备操作，以便 GPUI 的 `remove_surface` 完成摘除。
 
 这条路径避免在设备丢失后复用旧 Visual，也避免假定 GPUI 会自动检测独立外部生产者的设备移除。设备故障不会自动触发 GPUI renderer 的设备恢复；当前由用户显式请求重建。初始初始化失败也可以通过同一操作重试。
 
-**GPUI compositor 自身重建是另一条路径。** 在锁定的 GPUI Fast 0.1.24 Windows D3D11 renderer 中，恢复流程会先调用外部 attachment 的 `compositor_recreated`，然后重新执行 composition surface ordering；ordering 会再次调用 `platform_handle()` 取得当前 Visual。EasyEdit 的外部 D3D11/DComp 设备独立于 GPUI renderer，因此该回调只需提交仍然有效的生产者 DirectComposition Device，不应跟随 GPUI renderer 重建外部设备。trait 的 `set_compositor_recreated_callback` 默认不支持；它由 GPUI Windows 原生 Portal adapter 用于 native surface Visual 替换，不是 EasyEdit ExternalGpu attachment 的必需恢复接口。
+**GPUI compositor 自身重建是另一条路径。** 在锁定的 GPUI Fast 0.1.24 Windows D3D11 renderer 中，恢复流程会先调用外部 attachment 的 `compositor_recreated`，然后重新执行 composition surface ordering；ordering 会再次调用 `platform_handle()` 取得当前 Visual。EasyEdit 的 UI wrapper D3D11/DComp 设备独立于 GPUI renderer，因此该回调只提交仍然有效的 wrapper DirectComposition Device，不应触碰媒体 worker 的 device/Visual。trait 的 `set_compositor_recreated_callback` 默认不支持；它由 GPUI Windows 原生 Portal adapter 用于 native surface Visual 替换，不是 EasyEdit ExternalGpu attachment 的必需恢复接口。
 
 当前尚未完成 Windows 真实设备移除注入、驱动重置和长时间稳定性测试；显式重建的代码路径也仍需 Windows 编译及交互验收。
 
@@ -101,7 +101,7 @@ Prototype A 在交换链调整、Present 或 DirectComposition 更新返回错�
 
 ### D3D11 设备所有权与线程同步契约
 
-当前 Prototype A 的 Immediate Context 只由 GPUI 窗口线程使用。媒体层现在负责创建并持有 D3D11 Device、Immediate Context 与从 Immediate Context 查询到的 `ID3D11Multithread`；窗口 Surface 不再创建独立 D3D11 Device，而是引用同一个 `MediaGpuDevice`。
+当前媒体 `MediaGpuDevice`、Immediate Context 与 `ID3D11Multithread` 全部由专用 worker 创建并在该 worker 线程使用；GPUI 窗口线程另有一个只用于 wrapper Visual 的 D3D11 device，不与媒体 Immediate Context 共享。媒体 owner 使用 `PhantomData<Rc<()>>` 保持 `!Send/!Sync`，避免把设备接口误传回 UI 线程。
 
 Microsoft 明确指出，同一个 Immediate Context 不应由多个线程并发使用；DXGI 操作（尤其 SwapChain Present/ResizeBuffers）也应与 Immediate Context 使用保持在同一线程。windows-rs 对 COM 接口的 `Send/Sync` 标记不改变这项 Direct3D 运行时约束。
 参考：https://learn.microsoft.com/en-us/windows/desktop/direct3d11/overviews-direct3d-11-render-multi-thread-intro
@@ -113,7 +113,7 @@ Rust windows 0.62.2 对应的 `IDCompositionVisual::AddVisual` 投影使用 Rust
 
 DirectComposition 双提交域现已与媒体 worker 分离：GPUI-facing attachment 在窗口线程创建独立 D3D11/UI DirectComposition device 和 wrapper Visual；媒体 worker 在线程内创建自己的 D3D11 device、media DirectComposition device、child Visual 与 Composition SwapChain。UI 通过 COM marshaling 取得 child Visual proxy 并执行跨设备 AddVisual。GPUI 的 bounds、clip、visibility 与 compositor-recreated 提交只操作 UI wrapper；SwapChain resize、测试帧绘制与 Present 只在 media worker 执行。该代码路径尚未在 Windows 目标机验证 COM marshaling、跨设备视觉树与并发呈现行为。
 
-专用 worker 的目标结构是在此基础上把 D3D11 device、swap chain、媒体侧 DirectComposition device 与 media Visual 的所有权整体迁移到媒体 worker；GPUI/UI 侧继续持有独立 device 和 wrapper Visual，媒体 Visual 作为跨设备子树接入 wrapper。双方只提交各自创建的 Visual，避免 UI 布局提交与视频生产者提交争用同一 DComp batch，同时保留 GPUI 管理最终 UI 层级的能力。
+专用 worker 的资源归属已经在代码中落实：D3D11 device、swap chain、媒体侧 DirectComposition device 与 media Visual 由 worker 持有；GPUI/UI 侧持有独立 device 和 wrapper Visual，媒体 Visual 作为跨设备子树接入 wrapper。双方只提交各自创建的 Visual，避免 UI 布局提交与视频生产者提交争用同一 DComp batch，同时保留 GPUI 管理最终 UI 层级的能力。此实现仍待 Windows 实机验证。
 
 仍需在 Windows 实机验证跨设备父子 Visual 组合、层级顺序、裁剪、隐藏/显示、窗口重建、设备丢失恢复及 worker 线程间 COM 接口传递/生命周期；尤其不能把 DirectComposition 的跨设备树支持误解为 D3D11 immediate context 或 DXGI SwapChain 可无条件跨线程并发调用。
 
@@ -124,18 +124,18 @@ DirectComposition 双提交域现已与媒体 worker 分离：GPUI-facing attach
 - https://learn.microsoft.com/en-us/windows/win32/api/combaseapi/nf-combaseapi-cogetinterfaceandreleasestream
 - https://learn.microsoft.com/en-us/windows/desktop/com/single-threaded-apartments
 
-当前 Prototype A 还没有创建 worker，也没有执行 COM 封送；这只是下一阶段接口交接的安全约束。Worker 的停止顺序必须先停止命令接收与解码，再释放 FFmpeg decoder/hwdevice、媒体 Visual/Composition device 和 D3D11 device，最后发送停止完成信号并 join 线程；UI 侧在 worker 确认退出后才释放 wrapper/子 Visual 的最后引用。
+当前代码已创建 worker 并执行 COM Visual 封送/解封送。Worker 的完整停止顺序在后续 FFmpeg 接入时必须扩展为：停止命令接收与解码，释放 FFmpeg decoder/hwdevice，再释放媒体 Visual/Composition device 和 D3D11 device，发送停止完成信号并 join；UI 侧在 worker 确认退出后才释放 wrapper/子 Visual 的最后引用。当前尚未验证窗口关闭时 GPUI composition 的 attachment 析构顺序。
 
 同步边界如下：
 
-- `MediaGpuDevice` 当前使用线程亲和标记，禁止将这个原型 owner 移动或共享到其他线程。应用侧通过 RAII guard 调用同一个 `ID3D11Multithread.Enter/Leave`，包围需要保持顺序的 Immediate Context 命令组。
+- `MediaGpuDevice` 使用线程亲和标记，禁止将 owner 移动或共享到其他线程；它由 worker 在本线程创建并持有。worker 内通过 RAII guard 调用 `ID3D11Multithread.Enter/Leave`，包围需要保持顺序的 Immediate Context 命令组。
 - 创建设备时启用 `D3D11_CREATE_DEVICE_VIDEO_SUPPORT`、`D3D11_CREATE_DEVICE_BGRA_SUPPORT` 与 `SetMultithreadProtected(TRUE)`。Runtime protection 会增加每次 Immediate Context 调用的同步开销；`Enter/Leave` 用于包围更大的有序临界区。
 参考：https://learn.microsoft.com/en-us/windows/win32/api/d3d11_4/nn-d3d11_4-id3d11multithread
 - FFmpeg 的 `AVD3D11VADeviceContext.lock/unlock` 默认使用 FFmpeg 自己的递归 mutex（若调用方未提供回调）。该内部 mutex 不会自动与 EasyEdit 的 D3D11 临界区合并，也不保护应用发出的命令。
 - Prototype B 接入时，FFmpeg 的自定义 `lock/unlock` 回调必须进入/退出同一个 `ID3D11Multithread` 临界区；`lock_ctx` 与 COM 接口引用必须覆盖整个 FFmpeg hardware device 生命周期。FFmpeg 要求底层锁可递归；回调只保护其对 `device_context`、`video_context` 与内部 staging texture 的访问，不保护 decoder state。
 参考：https://ffmpeg.org/doxygen/trunk/structAVD3D11VADeviceContext.html
 - packet/frame 队列、seek generation、取消状态仍需独立同步；D3D11 临界区不替代解码器状态管理。FFmpeg 接管 COM 接口时必须交付独立引用。
-- **启用异步解码前必须完成线程模型迁移**：专用媒体/呈现 worker 统一拥有 `MediaGpuDevice`、Immediate Context、视频处理器与 Composition SwapChain，并在该线程执行 FFmpeg D3D11VA 调用及 DXGI Present/ResizeBuffers。GPUI 线程只更新布局、可见性和 DirectComposition visual 元数据。当前 Prototype A 仍运行于 GPUI 窗口线程，尚未达到该目标。
+- **启用 FFmpeg 异步解码前必须完成共享设备锁接入**：媒体/呈现 worker 已统一拥有 `MediaGpuDevice`、Immediate Context 与 Composition SwapChain，并在该线程执行 DXGI Present/ResizeBuffers。后续 FFmpeg D3D11VA 的自定义 lock/unlock 回调必须进入同一个 `ID3D11Multithread` 递归临界区；GPUI 线程只更新 wrapper 的布局、可见性和 DirectComposition 元数据。
 - 销毁顺序为停止并 join 媒体 worker、释放 decoder 与 FFmpeg hardware device，再释放设备 owner；设备丢失后整体重建设备域。
 
 ### 外部 D3D11 Device 的创建与线程保护
