@@ -85,7 +85,7 @@ Prototype A 在交换链调整、Present 或 DirectComposition 更新返回错�
 1. 用户可通过预览区域的“重建预览表面”操作请求重新初始化。
 2. 应用创建一套新的 D3D11 Device、DirectComposition Device、Visual 和 Composition SwapChain。
 3. 新 surface 成功注册后，再通过 `WindowComposition::remove_surface` 移除旧 surface；若移除旧 surface 失败，则尝试移除新 surface，保留旧状态供诊断。
-4. GPUI 的 composition order 同步负责将新 Visual 放入合成树。旧 attachment 随旧 surface 移除而释放。
+4. GPUI 的 composition order 同步负责将新 Visual 放入合成树。旧 attachment 随旧 surface 移除而释放。 旧 attachment 即使已故障，也会在 `set_visible(false)` 时跳过失效 COM 设备操作，以便 GPUI 的 `remove_surface` 完成摘除。
 
 这条路径避免在设备丢失后复用旧 Visual，也避免假定 GPUI 会自动检测独立外部生产者的设备移除。设备故障不会自动触发 GPUI renderer 的设备恢复；当前由用户显式请求重建。初始初始化失败也可以通过同一操作重试。
 

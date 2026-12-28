@@ -278,6 +278,13 @@ impl PlatformSurfaceAttachment for WindowsExternalGpuSurface {
     }
 
     fn set_visible(&self, visible: bool) -> Result<()> {
+        // GPUI removes a composition surface by hiding it before updating the
+        // tree. Once the producer device is lost, avoid touching its COM
+        // objects but still allow the surface to be detached from GPUI.
+        if self.is_faulted() {
+            self.visible.set(visible);
+            return Ok(());
+        }
         self.ensure_healthy()?;
         if self.visible.get() == visible {
             return Ok(());
