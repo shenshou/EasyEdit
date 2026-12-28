@@ -52,11 +52,10 @@ impl EasyEditApp {
             }
         }
 
-        let result = (|| {
-            -> anyhow::Result<(
-                WindowCompositionSurface,
-                std::rc::Rc<windows_gpu_surface::WindowsExternalGpuSurface>,
-            )> {
+        let result = (|| -> anyhow::Result<(
+            WindowCompositionSurface,
+            std::rc::Rc<windows_gpu_surface::WindowsExternalGpuSurface>,
+        )> {
             let attachment = std::rc::Rc::new(windows_gpu_surface::WindowsExternalGpuSurface::new(
                 640, 360,
             )?);
@@ -70,8 +69,7 @@ impl EasyEditApp {
                 }
             }
 
-                Ok((replacement, attachment))
-            }
+            Ok((replacement, attachment))
         })();
 
         match result {
