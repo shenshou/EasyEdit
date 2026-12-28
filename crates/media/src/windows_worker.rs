@@ -127,7 +127,10 @@ pub struct MediaWorker {
 
 impl MediaWorker {
     pub fn start(width: u32, height: u32) -> Result<Self> {
-        anyhow::ensure!(width > 0 && height > 0, "worker dimensions must be non-zero");
+        anyhow::ensure!(
+            width > 0 && height > 0,
+            "worker dimensions must be non-zero"
+        );
 
         let (command_tx, command_rx) = mpsc::channel();
         let (event_tx, event_rx) = mpsc::channel();
@@ -386,7 +389,9 @@ fn resize_worker_surface(
         )?;
     }
     render_test_frame(gpu, swap_chain)?;
-    unsafe { composition.Commit()?; }
+    unsafe {
+        composition.Commit()?;
+    }
     Ok(())
 }
 

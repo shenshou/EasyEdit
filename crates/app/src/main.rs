@@ -131,8 +131,7 @@ impl EasyEditApp {
                     }
                     Ok(Some(MediaWorkerEvent::Ready(_))) | Ok(None) => {}
                     Err(error) => {
-                        self.preview_status =
-                            format!("媒体 GPU Worker 事件通道断开：{error:#}");
+                        self.preview_status = format!("媒体 GPU Worker 事件通道断开：{error:#}");
                     }
                 }
             }
