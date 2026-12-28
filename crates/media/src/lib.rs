@@ -12,7 +12,7 @@ mod windows_worker;
 pub use windows_gpu::{D3D11ContextGuard, MediaGpuDevice};
 
 #[cfg(target_os = "windows")]
-pub use windows_worker::{MarshaledVisual, MediaWorker, MediaWorkerEvent};
+pub use windows_worker::{MarshaledVisual, MediaWorker, MediaWorkerEvent, MediaWorkerHandle};
 
 use std::{
     fs,
