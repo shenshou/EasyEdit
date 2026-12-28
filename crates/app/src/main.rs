@@ -28,6 +28,9 @@ struct EasyEditApp {
     import_cancellation: Option<ProbeCancellation>,
     preview_status: String,
     preview_attempted: bool,
+    preview_retry_requested: bool,
+    #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
+    preview_attachment: Option<std::rc::Rc<windows_gpu_surface::WindowsExternalGpuSurface>>,
     #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
     preview_surface: std::rc::Rc<std::cell::RefCell<Option<WindowCompositionSurface>>>,
 }
@@ -35,26 +38,43 @@ struct EasyEditApp {
 impl EasyEditApp {
     #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
     fn ensure_preview_surface(&mut self, window: &mut Window) {
-        if self.preview_attempted {
+        if self.preview_attempted && !self.preview_retry_requested {
             return;
         }
         self.preview_attempted = true;
+        self.preview_retry_requested = false;
 
-        let result = (|| -> anyhow::Result<WindowCompositionSurface> {
+        if let Some(attachment) = &self.preview_attachment {
+            if let Some(reason) = attachment.fault_reason() {
+                self.preview_status = format!("GPU 预览设备已失效：{reason}");
+            }
+        }
+
+        let result = (|| -> anyhow::Result<(WindowCompositionSurface, std::rc::Rc<windows_gpu_surface::WindowsExternalGpuSurface>)> {
             let attachment = std::rc::Rc::new(windows_gpu_surface::WindowsExternalGpuSurface::new(
                 640, 360,
             )?);
             let composition = window.enable_window_composition()?;
-            composition.create_external_gpu_surface(attachment)
+            let replacement = composition.create_external_gpu_surface(attachment.clone())?;
+
+            if let Some(previous) = self.preview_surface.borrow().as_ref() {
+                if let Err(error) = composition.remove_surface(previous.id()) {
+                    composition.remove_surface(replacement.id()).ok();
+                    return Err(error).context("removing the previous preview surface");
+                }
+            }
+
+            Ok((replacement, attachment))
         })();
 
         match result {
-            Ok(surface) => {
+            Ok((surface, attachment)) => {
                 *self.preview_surface.borrow_mut() = Some(surface);
+                self.preview_attachment = Some(attachment);
                 self.preview_status = "DirectComposition 外部 GPU Surface 已创建".to_owned();
             }
             Err(error) => {
-                self.preview_status = format!("DirectComposition 原型初始化失败：{error:#}");
+                self.preview_status = format!("DirectComposition 预览重建失败：{error:#}");
                 eprintln!("{}", self.preview_status);
             }
         }
@@ -282,7 +302,15 @@ impl Render for EasyEditApp {
                             .child(Label::new("预览区域"))
                             .child(Label::new("Prototype A · DirectComposition 外部 GPU Surface"))
                             .child(Label::new(self.preview_status.clone()))
-                            .child(self.preview_surface_element()),
+                            .child(self.preview_surface_element())
+                            .child(
+                                Button::new("rebuild-preview")
+                                    .label("重建预览表面")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.preview_retry_requested = true;
+                                        cx.notify();
+                                    })),
+                            ),
                     )
                     .child(
                         div()
@@ -347,6 +375,9 @@ fn main() {
                 import_cancellation: None,
                 preview_status: "等待初始化外部 GPU 表面".to_owned(),
                 preview_attempted: false,
+                preview_retry_requested: false,
+                #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
+                preview_attachment: None,
                 #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
                 preview_surface: std::rc::Rc::new(std::cell::RefCell::new(None)),
             })

@@ -175,6 +175,10 @@ impl WindowsExternalGpuSurface {
         }
     }
 
+    pub fn fault_reason(&self) -> Option<String> {
+        self.device_loss.borrow().clone()
+    }
+
     fn is_faulted(&self) -> bool {
         self.device_loss.borrow().is_some()
     }

@@ -77,22 +77,27 @@ GPUI Fast 的外部 attachment 提供 Visual 句柄；GPUI Fast 在窗口合成�
 - IDCompositionVisual::AddVisual：https://learn.microsoft.com/en-us/windows/win32/api/dcomp/nf-dcomp-idcompositionvisual-addvisual
 - IDXGIFactory2::CreateSwapChainForComposition：https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_2/nf-dxgi1_2-idxgifactory2-createswapchainforcomposition
 
-### D3D11 设备丢失的当前故障边界
+### D3D11 设备丢失与预览表面重建
 
-Prototype A 现在会在交换链调整、Present 或 DirectComposition 更新返回错误后检查设备移除状态。若 HRESULT 指向 `DXGI_ERROR_DEVICE_REMOVED`、`DXGI_ERROR_DEVICE_RESET`、`DXGI_ERROR_DEVICE_HUNG` 或 `DXGI_ERROR_DRIVER_INTERNAL_ERROR`，或 `ID3D11Device::GetDeviceRemovedReason` 确认设备已失效，attachment 会记录首次故障原因并停止后续 GPU 表面更新，避免在已失效设备上持续提交命令。预览 host 对故障表面停止重复调用，避免每次 GPUI redraw 都重复输出相同错误。
+Prototype A 在交换链调整、Present 或 DirectComposition 更新返回错误后检查设备移除状态。若 HRESULT 指向 `DXGI_ERROR_DEVICE_REMOVED`、`DXGI_ERROR_DEVICE_RESET`、`DXGI_ERROR_DEVICE_HUNG` 或 `DXGI_ERROR_DRIVER_INTERNAL_ERROR`，或 `ID3D11Device::GetDeviceRemovedReason` 确认设备已失效，attachment 会记录首次故障原因并停止后续 GPU 表面更新，避免在已失效设备上持续提交命令。
 
-这是一种**故障隔离（fail-closed）**，不是自动恢复。当前 attachment 仍持有失效设备及其 DirectComposition Visual；不能在原对象上简单创建一个新 SwapChain 就宣称恢复成功。完整恢复需要：
-1. 在受控的媒体设备管理层停止生产、释放旧 SwapChain 及全部旧设备资源。
-2. 重建 D3D11 Device、Immediate Context、DXGI Factory、DirectComposition Device、Target/Visual 和 Composition SwapChain。
-3. 重新绑定 GPUI attachment 的平台句柄。若 Visual 身份改变，需要使用 GPUI 的 attachment recovery callback/重新注册路径，确保合成树不再持有旧 Visual。注意：GPUI Fast `PlatformSurfaceAttachment::set_compositor_recreated_callback` 的 trait 默认实现会返回“不支持 compositor recreation callbacks”错误；不能仅凭 trait 存在该方法，就假定 Windows renderer 会自动完成外部生产者设备丢失后的句柄替换。当前 EasyEdit attachment 尚未实现此 callback，必须核对所锁定 GPUI Fast 版本的 Windows renderer 调用路径，并明确实现或采用移除/重新注册方案后，才能把自动恢复列为已支持能力。
-4. 重绘新交换链内容，恢复尺寸、可见性和几何状态后，才重新开放呈现。
+当前原型采用**显式重建**而不是在原 attachment 内替换资源：
+1. 用户可通过预览区域的“重建预览表面”操作请求重新初始化。
+2. 应用创建一套新的 D3D11 Device、DirectComposition Device、Visual 和 Composition SwapChain。
+3. 新 surface 成功注册后，再通过 `WindowComposition::remove_surface` 移除旧 surface；若移除旧 surface 失败，则尝试移除新 surface，保留旧状态供诊断。
+4. GPUI 的 composition order 同步负责将新 Visual 放入合成树。旧 attachment 随旧 surface 移除而释放。
 
-当前原型尚未实现第 1–4 项，也没有设备移除注入测试。此故障状态在当前 attachment 生命周期内不可自行清除；后续必须先完成可替换资源 bundle 与 GPUI handle reattachment 设计，再加入用户可触发的重试/恢复操作。设备故障不能通过静默忽略 HRESULT 或无限重试处理。
+这条路径避免在设备丢失后复用旧 Visual，也避免假定 GPUI 会自动检测独立外部生产者的设备移除。设备故障不会自动触发 GPUI renderer 的设备恢复；当前由用户显式请求重建。初始初始化失败也可以通过同一操作重试。
+
+**GPUI compositor 自身重建是另一条路径。** 在锁定的 GPUI Fast 0.1.24 Windows D3D11 renderer 中，恢复流程会先调用外部 attachment 的 `compositor_recreated`，然后重新执行 composition surface ordering；ordering 会再次调用 `platform_handle()` 取得当前 Visual。EasyEdit 的外部 D3D11/DComp 设备独立于 GPUI renderer，因此该回调只需提交仍然有效的生产者 DirectComposition Device，不应跟随 GPUI renderer 重建外部设备。trait 的 `set_compositor_recreated_callback` 默认不支持；它由 GPUI Windows 原生 Portal adapter 用于 native surface Visual 替换，不是 EasyEdit ExternalGpu attachment 的必需恢复接口。
+
+当前尚未完成 Windows 真实设备移除注入、驱动重置和长时间稳定性测试；显式重建的代码路径也仍需 Windows 编译及交互验收。
 
 参考：
+- GPUI Fast 0.1.24 D3D11 composition recovery：https://github.com/longbridge/gpui-fast/blob/v0.1.24/crates/gpui_renderer_d3d11/src/fast/composition.rs
+- GPUI Fast 0.1.24 composition API：https://github.com/longbridge/gpui-fast/blob/v0.1.24/crates/gpui/src/fast/composition.rs
 - Microsoft D3D11 device-removed recovery：https://learn.microsoft.com/en-us/windows/uwp/gaming/handling-device-lost-scenarios
 - DXGI error definitions：https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/dxgi-error
-- GPUI PlatformSurfaceAttachment recovery contract：https://docs.rs/gpui-fast/0.1.24/gpui/trait.PlatformSurfaceAttachment.html
 
 ## 不采用动态纹理作为 Windows 硬件解码主路径的原因
 
