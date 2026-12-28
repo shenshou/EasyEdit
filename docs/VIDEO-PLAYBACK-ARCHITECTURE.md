@@ -106,6 +106,13 @@ Prototype A 在交换链调整、Present 或 DirectComposition 更新返回错�
 Microsoft 明确指出，同一个 Immediate Context 不应由多个线程并发使用；DXGI 操作（尤其 SwapChain Present/ResizeBuffers）也应与 Immediate Context 使用保持在同一线程。windows-rs 对 COM 接口的 `Send/Sync` 标记不改变这项 Direct3D 运行时约束。
 参考：https://learn.microsoft.com/en-us/windows/desktop/direct3d11/overviews-direct3d-11-render-multi-thread-intro
 
+DirectComposition 的线程规则不同：其 API 可从多个线程调用，但同一个 `IDCompositionDevice` 上并发修改与 `Commit` 不保证事务边界；一次 Commit 可能提交来自多个线程的混合批次。官方同时支持跨设备 Visual Tree，允许不同 DirectComposition device 创建的 Visual 出现在同一棵视觉树中，并由各自 device 独立 Commit。
+参考：https://learn.microsoft.com/en-us/windows/win32/directcomp/architecture-and-components
+
+因此，专用 worker 的目标结构应进一步拆成两个 DirectComposition 事务域：媒体 worker 持有 D3D11 device、swap chain、媒体侧 DirectComposition device 与视频 Visual；GPUI/UI 侧持有独立的 DirectComposition device 和 wrapper Visual，媒体 Visual 作为跨设备子树接入 wrapper。GPUI 只更新 wrapper 的位置/裁剪并提交 UI device；媒体 worker 只更新视频 Visual/媒体内容并提交媒体 device。这样避免 UI 布局提交与视频生产者提交争用同一 DComp batch，同时保留 GPUI 管理最终 UI 层级的能力。
+
+这属于基于官方跨设备 Visual Tree 能力形成的下一阶段设计候选，尚未实现或实测。需要在 Prototype A 扩展验收中验证跨设备父子 Visual 组合、层级顺序、裁剪、隐藏/显示、窗口重建和设备丢失恢复；若实际 GPUI Fast attachment API 无法承载 wrapper Visual，再评估同一 DComp device 上的显式提交锁。
+
 同步边界如下：
 
 - `MediaGpuDevice` 当前使用线程亲和标记，禁止将这个原型 owner 移动或共享到其他线程。应用侧通过 RAII guard 调用同一个 `ID3D11Multithread.Enter/Leave`，包围需要保持顺序的 Immediate Context 命令组。
