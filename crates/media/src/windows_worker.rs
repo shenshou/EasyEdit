@@ -12,14 +12,8 @@ use std::{
 use anyhow::{Context as _, Result};
 use windows::{
     Win32::{
-        Foundation::HMODULE,
         Graphics::{
-            Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0},
-            Direct3D11::{
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
-                D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11RenderTargetView,
-                ID3D11Texture2D,
-            },
+            Direct3D11::{ID3D11RenderTargetView, ID3D11Texture2D},
             DirectComposition::{DCompositionCreateDevice, IDCompositionDevice, IDCompositionVisual},
             Dxgi::{
                 Common::{
@@ -60,7 +54,7 @@ unsafe impl Send for MarshaledVisual {}
 impl MarshaledVisual {
     /// Must be called on the receiving COM-initialized thread (the GPUI STA).
     pub fn unmarshal(self) -> Result<IDCompositionVisual> {
-        unsafe { CoGetInterfaceAndReleaseStream(self.0, IDCompositionVisual::IID) }
+        unsafe { CoGetInterfaceAndReleaseStream(self.0) }
             .context("unmarshalling the media DirectComposition visual")
     }
 }
