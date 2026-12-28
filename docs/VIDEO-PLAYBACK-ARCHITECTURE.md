@@ -181,6 +181,9 @@ Prototype B 应使用有界 in-flight frame slots：每个 slot 持有对应的 
 - Microsoft ID3D11Multithread：通过 Immediate Device Context 查询，且多线程保护会增加每次 context 调用开销：https://learn.microsoft.com/en-us/windows/win32/api/d3d11_4/nn-d3d11_4-id3d11multithread
 - FFmpeg AVD3D11VADeviceContext：lock/unlock 回调保护 FFmpeg 对 device_context/video_context 的访问，但不保护解码器状态：https://ffmpeg.org/doxygen/trunk/structAVD3D11VADeviceContext.html
 
+
+**Prototype A 的局部同步封装：**静态 Surface 现在持有从 Immediate Context 查询到的 `ID3D11Multithread` 接口，并以 RAII guard 包围 Clear/Flush 命令组，确保所有退出路径都调用 `Leave()`。这只是把当前预览生产者纳入同一 runtime lock 的第一步；FFmpeg D3D11VA 的 `lock/unlock` callbacks 尚未接入，因此不能宣称跨组件同步已经完成。下一步应把 D3D11 Device/Context/Multithread 的所有权从窗口 Surface 拆到媒体设备对象，避免解码器依赖一个 UI Surface 的生命周期。
+
 ## Rust FFmpeg 绑定策略
 
 Prototype B 需要直接访问 FFmpeg D3D11VA 硬件帧、设备上下文和 AVFrame 引用。普通高层解码封装不能替代对这些底层结构及生命周期的明确控制。

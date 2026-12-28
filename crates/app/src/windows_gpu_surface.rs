@@ -35,6 +35,27 @@ use windows::{
     core::{IUnknown, Interface},
 };
 
+/// A scoped lock for a group of immediate-context operations.
+///
+/// The same ID3D11Multithread interface can later back FFmpeg's D3D11VA
+/// lock/unlock callbacks, allowing both producers to share the runtime lock.
+struct D3D11ContextGuard<'a> {
+    multithread: &'a ID3D11Multithread,
+}
+
+impl<'a> D3D11ContextGuard<'a> {
+    fn enter(multithread: &'a ID3D11Multithread) -> Self {
+        unsafe { multithread.Enter() };
+        Self { multithread }
+    }
+}
+
+impl Drop for D3D11ContextGuard<'_> {
+    fn drop(&mut self) {
+        unsafe { self.multithread.Leave() };
+    }
+}
+
 /// A Windows-only static GPU surface used to validate GPUI Fast composition.
 ///
 /// The D3D11 device, DirectComposition device, visual and swap chain share one
@@ -47,6 +68,7 @@ pub struct WindowsExternalGpuSurface {
     hidden_effect: IDCompositionEffectGroup,
     device: ID3D11Device,
     context: ID3D11DeviceContext,
+    multithread: ID3D11Multithread,
     swap_chain: IDXGISwapChain1,
     swap_chain_size: Cell<(u32, u32)>,
     bounds: Cell<Bounds<DevicePixels>>,
@@ -127,11 +149,14 @@ impl WindowsExternalGpuSurface {
         let back_buffer: ID3D11Texture2D = unsafe { swap_chain.GetBuffer(0)? };
         let render_target: ID3D11RenderTargetView =
             unsafe { device.CreateRenderTargetView(&back_buffer, None)? };
-        unsafe {
-            context.ClearRenderTargetView(&render_target, &[0.08, 0.28, 0.62, 1.0]);
-            context.Flush();
-            swap_chain.Present(0, DXGI_PRESENT(0))?;
+        {
+            let _context_guard = D3D11ContextGuard::enter(&multithread);
+            unsafe {
+                context.ClearRenderTargetView(&render_target, &[0.08, 0.28, 0.62, 1.0]);
+                context.Flush();
+            }
         }
+        unsafe { swap_chain.Present(0, DXGI_PRESENT(0))?; }
 
         let visual: IDCompositionVisual = unsafe { composition_device.CreateVisual()? };
         let clip: IDCompositionRectangleClip = unsafe { composition_device.CreateRectangleClip()? };
@@ -151,6 +176,7 @@ impl WindowsExternalGpuSurface {
             hidden_effect,
             device,
             context,
+            multithread,
             swap_chain,
             swap_chain_size: Cell::new((width, height)),
             bounds: Cell::new(Bounds::default()),
@@ -244,12 +270,15 @@ impl WindowsExternalGpuSurface {
             let back_buffer: ID3D11Texture2D = unsafe { self.swap_chain.GetBuffer(0)? };
             let render_target: ID3D11RenderTargetView =
                 unsafe { self.device.CreateRenderTargetView(&back_buffer, None)? };
-            unsafe {
-                self.context
-                    .ClearRenderTargetView(&render_target, &[0.08, 0.28, 0.62, 1.0]);
-                self.context.Flush();
-                self.swap_chain.Present(0, DXGI_PRESENT(0))?;
+            {
+                let _context_guard = D3D11ContextGuard::enter(&self.multithread);
+                unsafe {
+                    self.context
+                        .ClearRenderTargetView(&render_target, &[0.08, 0.28, 0.62, 1.0]);
+                    self.context.Flush();
+                }
             }
+            unsafe { self.swap_chain.Present(0, DXGI_PRESENT(0))?; }
             self.swap_chain_size.set((width, height));
         }
 
