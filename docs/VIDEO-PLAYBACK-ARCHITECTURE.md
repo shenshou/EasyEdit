@@ -117,6 +117,15 @@ DirectComposition 双事务域已落实到 Prototype A 的静态 GPU Surface：G
 
 仍需在 Windows 实机验证跨设备父子 Visual 组合、层级顺序、裁剪、隐藏/显示、窗口重建、设备丢失恢复及 worker 线程间 COM 接口传递/生命周期；尤其不能把 DirectComposition 的跨设备树支持误解为 D3D11 immediate context 或 DXGI SwapChain 可无条件跨线程并发调用。
 
+媒体 worker 与 GPUI 线程若处于不同 COM apartment，不能把 windows-rs 的 COM wrapper 或裸接口指针直接塞进普通 channel。线程边界应通过 `CoMarshalInterThreadInterfaceInStream` 在生产者侧封送 `IDCompositionVisual`（以及必要时的 DXGI interface），由接收线程调用 `CoGetInterfaceAndReleaseStream` 取得本 apartment 的接口引用；两端分别初始化并按对应 apartment model 清理 COM。封送流是专门用于同进程线程间传递的对象，不应将普通 `IStream`/COM wrapper 泛化标记为 `Send`。
+
+微软文档：
+- https://learn.microsoft.com/en-us/windows/win32/api/combaseapi/nf-combaseapi-comarshalinterthreadinterfaceinstream
+- https://learn.microsoft.com/en-us/windows/win32/api/combaseapi/nf-combaseapi-cogetinterfaceandreleasestream
+- https://learn.microsoft.com/en-us/windows/desktop/com/single-threaded-apartments
+
+当前 Prototype A 还没有创建 worker，也没有执行 COM 封送；这只是下一阶段接口交接的安全约束。Worker 的停止顺序必须先停止命令接收与解码，再释放 FFmpeg decoder/hwdevice、媒体 Visual/Composition device 和 D3D11 device，最后发送停止完成信号并 join 线程；UI 侧在 worker 确认退出后才释放 wrapper/子 Visual 的最后引用。
+
 同步边界如下：
 
 - `MediaGpuDevice` 当前使用线程亲和标记，禁止将这个原型 owner 移动或共享到其他线程。应用侧通过 RAII guard 调用同一个 `ID3D11Multithread.Enter/Leave`，包围需要保持顺序的 Immediate Context 命令组。
