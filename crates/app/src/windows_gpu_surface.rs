@@ -1,4 +1,4 @@
-use std::{cell::Cell, rc::Rc};
+use std::{cell::{Cell, RefCell}, rc::Rc};
 
 use anyhow::{Context as _, Result};
 use gpui_kit::{
@@ -24,7 +24,9 @@ use windows::{
                     DXGI_SAMPLE_DESC,
                 },
                 CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_PRESENT, DXGI_SCALING_STRETCH,
-                DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET,
+                DXGI_ERROR_DRIVER_INTERNAL_ERROR, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
+                DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
                 DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory2, IDXGISwapChain1,
             },
         },
@@ -50,6 +52,7 @@ pub struct WindowsExternalGpuSurface {
     parent_origin: Cell<Point<DevicePixels>>,
     applied_parent_origin: Cell<Point<DevicePixels>>,
     visible: Cell<bool>,
+    device_loss: RefCell<Option<String>>,
 }
 
 impl WindowsExternalGpuSurface {
@@ -136,10 +139,56 @@ impl WindowsExternalGpuSurface {
             parent_origin: Cell::new(Point::default()),
             applied_parent_origin: Cell::new(Point::default()),
             visible: Cell::new(true),
+            device_loss: RefCell::new(None),
         })
     }
 
+    fn ensure_healthy(&self) -> Result<()> {
+        if let Some(reason) = self.device_loss.borrow().as_ref() {
+            anyhow::bail!("external GPU surface is unavailable after device loss: {reason}");
+        }
+        Ok(())
+    }
+
+    fn record_device_loss(&self, error: &anyhow::Error) {
+        if self.device_loss.borrow().is_some() {
+            return;
+        }
+
+        let error_code = error
+            .downcast_ref::<windows::core::Error>()
+            .map(|windows_error| windows_error.code());
+        let known_device_loss = error_code.is_some_and(|code| {
+            code == DXGI_ERROR_DEVICE_REMOVED
+                || code == DXGI_ERROR_DEVICE_RESET
+                || code == DXGI_ERROR_DEVICE_HUNG
+                || code == DXGI_ERROR_DRIVER_INTERNAL_ERROR
+        });
+        let removed_reason = unsafe { self.device.GetDeviceRemovedReason().err() };
+
+        if known_device_loss || removed_reason.is_some() {
+            let detail = removed_reason
+                .map(|reason| format!("GetDeviceRemovedReason returned {reason}"))
+                .or_else(|| error_code.map(|code| format!("DXGI HRESULT {code:?}")))
+                .unwrap_or_else(|| error.to_string());
+            *self.device_loss.borrow_mut() = Some(detail);
+        }
+    }
+
+    fn is_faulted(&self) -> bool {
+        self.device_loss.borrow().is_some()
+    }
+
     fn apply_bounds(&self, bounds: Bounds<DevicePixels>) -> Result<()> {
+        self.ensure_healthy()?;
+        let result = self.apply_bounds_inner(bounds);
+        if let Err(error) = &result {
+            self.record_device_loss(error);
+        }
+        result
+    }
+
+    fn apply_bounds_inner(&self, bounds: Bounds<DevicePixels>) -> Result<()> {
         let parent_origin = self.parent_origin.get();
         let previous_bounds = self.bounds.get();
         let applied_parent_origin = self.applied_parent_origin.get();
@@ -215,22 +264,35 @@ impl PlatformSurfaceAttachment for WindowsExternalGpuSurface {
     // GPUI's compositor does not invalidate this visual; GPUI will reinsert
     // the same visual into its new tree after this callback returns.
     fn compositor_recreated(&self, _platform_context: &dyn std::any::Any) -> Result<()> {
-        unsafe { self.composition_device.Commit()? };
+        self.ensure_healthy()?;
+        let result = unsafe { self.composition_device.Commit() }.map_err(anyhow::Error::from);
+        if let Err(error) = &result {
+            self.record_device_loss(error);
+        }
+        result?;
         Ok(())
     }
 
     fn set_visible(&self, visible: bool) -> Result<()> {
+        self.ensure_healthy()?;
         if self.visible.get() == visible {
             return Ok(());
         }
-        unsafe {
-            if visible {
-                self.visual.SetEffect(None)?;
-            } else {
-                self.visual.SetEffect(&self.hidden_effect)?;
+        let result = (|| -> Result<()> {
+            unsafe {
+                if visible {
+                    self.visual.SetEffect(None)?;
+                } else {
+                    self.visual.SetEffect(&self.hidden_effect)?;
+                }
+                self.composition_device.Commit()?;
             }
-            self.composition_device.Commit()?;
+            Ok(())
+        })();
+        if let Err(error) = &result {
+            self.record_device_loss(error);
         }
+        result?;
         self.visible.set(visible);
         Ok(())
     }
@@ -245,10 +307,12 @@ pub fn host(surface: Rc<std::cell::RefCell<Option<WindowCompositionSurface>>>) -
     canvas(
         move |bounds, window, _| {
             if let Some(surface) = surface.borrow().as_ref() {
-                if let Err(error) = surface.platform_surface().and_then(|attachment| {
-                    attachment.set_bounds(bounds.to_device_pixels(window.scale_factor()))
-                }) {
-                    eprintln!("EasyEdit preview surface bounds update failed: {error}");
+                if !surface.is_faulted() {
+                    if let Err(error) = surface.platform_surface().and_then(|attachment| {
+                        attachment.set_bounds(bounds.to_device_pixels(window.scale_factor()))
+                    }) {
+                        eprintln!("EasyEdit preview surface bounds update failed: {error}");
+                    }
                 }
             }
         },
