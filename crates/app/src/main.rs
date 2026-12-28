@@ -39,14 +39,16 @@ struct EasyEditApp {
     preview_retry_requested: bool,
     #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
     preview_worker_starting: bool,
+    // Drop the GPUI surface first, stop/join its producer next, then release
+    // the UI-held COM proxies after the producer has relinquished its resources.
+    #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
+    preview_surface: std::rc::Rc<std::cell::RefCell<Option<WindowCompositionSurface>>>,
     #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
     preview_worker: Option<MediaWorker>,
     #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
-    preview_media_visual: Option<IDCompositionVisual>,
-    #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
     preview_attachment: Option<std::rc::Rc<windows_gpu_surface::WindowsExternalGpuSurface>>,
     #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
-    preview_surface: std::rc::Rc<std::cell::RefCell<Option<WindowCompositionSurface>>>,
+    preview_media_visual: Option<IDCompositionVisual>,
     #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
     _preview_task: Option<Task<()>>,
 }
@@ -69,9 +71,9 @@ impl EasyEditApp {
             }
 
             *self.preview_surface.borrow_mut() = None;
+            self.preview_worker.take();
             self.preview_attachment = None;
             self.preview_media_visual = None;
-            self.preview_worker.take();
             self.preview_attempted = false;
             self.preview_worker_starting = false;
         }

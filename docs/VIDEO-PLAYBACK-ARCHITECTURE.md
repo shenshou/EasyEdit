@@ -287,7 +287,7 @@ GPUI Fast 的 DynamicTexture 能避免每帧重建图集纹理，但 Windows D3D
 
 ## 当前尚未完成
 
-当前仓库已将 D3D11 Device/Immediate Context/Multithread 接口的所有权从窗口 Surface 移入 `easyedit-media::MediaGpuDevice`；Prototype A Surface 通过该 owner 使用同一设备。当前 owner 仍刻意限制在创建它的线程，尚未迁移到专用媒体/呈现 worker。Prototype A 尚未完成 Windows 目标环境的编译、桌面运行及交互验收；D3D11VA decoder、视频处理器和完整播放器仍未实现。下一项门槛是完成 Windows 编译与运行验收，并在启用异步解码前完成 worker 线程模型设计。
+当前仓库已将 D3D11 Device/Immediate Context/Multithread 接口的所有权移入 `easyedit-media::MediaGpuDevice`，并新增专用 `MediaWorker`：worker 在线程内创建媒体 D3D11 Device、DXGI Composition SwapChain 和 media-side DirectComposition Visual；GPUI 线程通过 COM 封送流接收 Visual proxy，另用独立 D3D11 Device 创建 UI wrapper Visual。GPUI 布局变化通过有类型的 Resize 命令交给 worker，DXGI ResizeBuffers/Present 不再由 UI Surface 执行。此处已完成代码接线，但 Windows 目标环境编译、桌面运行、COM marshaling、跨设备 Visual parenting、窗口关闭/重建顺序仍未实测。当前仍只是 GPU 静态测试帧，不含 D3D11VA decoder、视频处理器、音频和完整播放器。下一道门槛是 Windows 编译和真实设备运行验收，再接入 FFmpeg D3D11VA。
 
 
 ## Windows 媒体 Worker：第一阶段实现

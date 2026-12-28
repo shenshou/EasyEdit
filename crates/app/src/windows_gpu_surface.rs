@@ -62,7 +62,6 @@ impl WindowsExternalGpuSurface {
         // This device exists only to own the GPUI-facing wrapper Visual. The
         // media child Visual and its swap chain belong to the worker's device.
         let mut ui_device = None;
-        let mut immediate_context = None;
         unsafe {
             D3D11CreateDevice(
                 None,
@@ -73,7 +72,7 @@ impl WindowsExternalGpuSurface {
                 D3D11_SDK_VERSION,
                 Some(&mut ui_device),
                 None,
-                Some(&mut immediate_context),
+                None,
             )?;
         }
         let ui_device: ID3D11Device =
