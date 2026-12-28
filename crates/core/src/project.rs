@@ -197,8 +197,14 @@ mod tests {
     #[test]
     fn project_does_not_insert_the_same_media_path_twice() {
         let mut project = Project::new("Import test");
-        let first_id = project.add_media(sample_asset("C:/Media/clip.mp4")).id;
-        let duplicate_id = project.add_media(sample_asset("C:/Media/clip.mp4")).id;
+        let first_id = project
+            .add_media(sample_asset("C:/Media/clip.mp4"))
+            .id
+            .to_string();
+        let duplicate_id = project
+            .add_media(sample_asset("C:/Media/clip.mp4"))
+            .id
+            .to_string();
 
         assert_eq!(project.media.len(), 1);
         assert_eq!(duplicate_id, first_id);
