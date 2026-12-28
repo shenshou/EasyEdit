@@ -61,6 +61,7 @@ DirectComposition 文档允许把来自不同 DirectComposition device 的 visua
 - Composition SwapChain 根据预览区域实际设备像素尺寸按需 ResizeBuffers，仅在宽高变化时重新分配缓冲区；不通过 CPU 读回/上传实现缩放。
 - 实现 `PlatformSurfaceAttachment`，向 GPUI Fast 提供外部 `IDCompositionVisual`，并实现 bounds、parent-origin、visibility 更新。
 - 通过 GPUI `canvas` 的实际布局 bounds 设置外部 Visual 的位置和尺寸；几何更新经过 `WindowCompositionSurface::platform_surface()` 返回的 managed attachment，避免只更新底层对象而导致 GPUI 合成树仍持有旧 bounds。
+- 缓存最近一次应用的 bounds 与 parent-origin；当合成器重复同步相同几何信息时直接返回，避免每帧重复执行 DirectComposition `Commit()`。
 - 默认 `gpui-pre` 构建不启用这段 Windows 代码，也不改变默认后端。
 
 这一阶段只验证“外部 D3D11 Composition SwapChain → 外部 DirectComposition Visual → GPUI Fast 合成树”的接入。它尚未接入 FFmpeg，也没有证明播放时钟、解码帧同步、Seek、HDR 或长时间播放稳定性。当前测试色块在预览区域尺寸变化时重新创建匹配尺寸的交换链缓冲区，尚未实现视频比例适配、缩放策略或 HDR 色彩管理。
@@ -120,4 +121,4 @@ GPUI Fast 的 DynamicTexture 能避免每帧重建图集纹理，但 Windows D3D
 
 ## 当前尚未完成
 
-本研究尚未实现外部 surface、D3D11VA decoder、视频处理器、swap chain 或播放器。当前仓库仍处于媒体导入阶段；Phase 2 需要先完成这个最小原型，再建设完整播放线程和时间线预览。
+当前仓库已包含 Prototype A 的外部 surface 代码骨架与静态 GPU 测试帧，但尚未完成 Windows 目标环境的编译、桌面运行及交互验收；D3D11VA decoder、视频处理器和完整播放器仍未实现。Phase 2 的下一项门槛是完成 Prototype A 的 Windows 编译与运行验收，再进入 FFmpeg D3D11VA 接入。

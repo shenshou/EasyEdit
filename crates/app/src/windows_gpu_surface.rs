@@ -48,6 +48,7 @@ pub struct WindowsExternalGpuSurface {
     swap_chain_size: Cell<(u32, u32)>,
     bounds: Cell<Bounds<DevicePixels>>,
     parent_origin: Cell<Point<DevicePixels>>,
+    applied_parent_origin: Cell<Point<DevicePixels>>,
     visible: Cell<bool>,
 }
 
@@ -133,12 +134,25 @@ impl WindowsExternalGpuSurface {
             swap_chain_size: Cell::new((width, height)),
             bounds: Cell::new(Bounds::default()),
             parent_origin: Cell::new(Point::default()),
+            applied_parent_origin: Cell::new(Point::default()),
             visible: Cell::new(true),
         })
     }
 
     fn apply_bounds(&self, bounds: Bounds<DevicePixels>) -> Result<()> {
         let parent_origin = self.parent_origin.get();
+        let previous_bounds = self.bounds.get();
+        let applied_parent_origin = self.applied_parent_origin.get();
+        if previous_bounds.origin.x == bounds.origin.x
+            && previous_bounds.origin.y == bounds.origin.y
+            && previous_bounds.size.width == bounds.size.width
+            && previous_bounds.size.height == bounds.size.height
+            && applied_parent_origin.x == parent_origin.x
+            && applied_parent_origin.y == parent_origin.y
+        {
+            return Ok(());
+        }
+
         let x = (bounds.origin.x - parent_origin.x).0 as f32;
         let y = (bounds.origin.y - parent_origin.y).0 as f32;
         let width = bounds.size.width.0.max(0) as u32;
@@ -178,6 +192,7 @@ impl WindowsExternalGpuSurface {
             self.composition_device.Commit()?;
         }
         self.bounds.set(bounds);
+        self.applied_parent_origin.set(parent_origin);
         Ok(())
     }
 }
