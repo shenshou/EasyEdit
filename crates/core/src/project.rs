@@ -198,15 +198,15 @@ mod tests {
     fn project_does_not_insert_the_same_media_path_twice() {
         let mut project = Project::new("Import test");
         let first_id = project.add_media(sample_asset("C:/Media/clip.mp4")).id;
-        let duplicate = project.add_media(sample_asset("C:/Media/clip.mp4"));
+        let duplicate_id = project.add_media(sample_asset("C:/Media/clip.mp4")).id;
 
         assert_eq!(project.media.len(), 1);
-        assert_eq!(duplicate.id, first_id);
+        assert_eq!(duplicate_id, first_id);
     }
 
     #[test]
     fn older_media_asset_documents_default_new_metadata_fields() {
-        let json = r#"{"id":"00000000-0000-0000-0000-000000000001","path":"C:\\\\Media\\\\clip.mp4","kind":"video","duration_ms":1000,"display_name":"clip.mp4"}"#;
+        let json = r#"{ "id":"00000000-0000-0000-0000-000000000001","path":"C:\\Media\\clip.mp4","kind":"video","duration_ms":1000,"display_name":"clip.mp4" }"#;
         let asset: MediaAsset = serde_json::from_str(json).unwrap();
         assert_eq!(asset.file_size_bytes, None);
         assert_eq!(asset.container_format, None);

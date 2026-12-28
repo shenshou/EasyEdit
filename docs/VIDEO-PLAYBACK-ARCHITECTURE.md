@@ -1,0 +1,97 @@
+# 视频播放与预览呈现架构研究
+
+> 状态：架构研究已形成候选方案；Windows 原型尚未实现和验证。本文件记录决策边界，不代表播放功能已经完成。
+
+## 结论
+
+EasyEdit 继续采用 Rust + FFmpeg 作为媒体处理主线，GPUI Kit 负责应用 UI。Windows 视频预览优先验证 **FFmpeg D3D11VA + DirectComposition 外部 GPU Surface + GPUI Fast 窗口合成**。
+
+这条路线不要求把 FFmpeg 解码纹理导入 GPUI 的内部精灵纹理系统。FFmpeg/视频输出端负责产生并同步视频表面；GPUI Fast 负责将该表面作为窗口中的一个合成层，控制位置、裁剪和与 UI 覆盖层的顺序。
+
+Chromium 混合架构 C 仍然保留，但只有在这条原生路径经过合理实现和实测后，仍无法达到播放流畅度、Seek 响应、同步或格式兼容目标时才启用。
+
+## 为什么优先验证 DirectComposition 外部表面
+
+GPUI Kit 1.1.0 提供可选的 GPUI Fast 后端。启用 gpui-fast feature 后，应用仍可通过 gpui_kit facade 使用所选后端的 GPUI 类型；不需要应用自行维护 GPUI fork。当前 EasyEdit 仍使用默认后端，暂不切换。
+
+GPUI Fast 0.1.24 的公开 API 包含：
+
+- WindowComposition::create_external_gpu_surface
+- PlatformSurfaceAttachment
+- PlatformCompositionSurfaceContent::ExternalGpu
+
+其契约是：外部生产者拥有平台表面和同步；GPUI 拥有它在窗口合成树中的位置。Windows Fast 后端默认使用 D3D11，并通过 DirectComposition 管理 GPUI 和外部视觉对象。
+
+Windows 实现会从 PlatformSurfaceAttachment 取得 IDCompositionVisual，并把该视觉对象加入 GPUI 的 DirectComposition 视觉树。因此这不是把外部帧上传到 GPUI 图集，也不是把 GPU 帧读回 CPU。
+
+参考：
+- GPUI Kit 1.1.0：https://docs.rs/crate/gpui-kit/1.1.0
+- GPUI Fast WindowComposition：https://docs.rs/gpui-fast/0.1.24/gpui/struct.WindowComposition.html
+- PlatformSurfaceAttachment：https://docs.rs/gpui-fast/0.1.24/gpui/trait.PlatformSurfaceAttachment.html
+- GPUI Fast Windows D3D11 后端：https://docs.rs/crate/gpui-fast-windows/0.1.24/features
+- Windows Fast composition 源码：https://github.com/longbridge/gpui-fast/blob/main/crates/gpui_renderer_d3d11/src/fast/composition.rs
+
+## Windows 候选数据路径
+
+1. FFmpeg 使用 D3D11VA 解码，输出保留在 GPU 上的 D3D11 视频纹理。AVD3D11FrameDescriptor 可描述纹理对象及其数组切片索引。
+2. 视频输出端使用自己的 D3D11 device，并基于同一设备创建 DirectComposition device、视觉对象和 composition swap chain。FFmpeg 解码与输出尽量共用这个设备，避免额外的跨设备解码纹理共享。
+3. 将解码帧送入 D3D11 Video Processor 或 GPU shader，转换/缩放到 composition swap chain 的输出缓冲区。首个原型先以 SDR NV12 输入、BGRA 输出为目标；P010/HDR 和更复杂的色彩管理后续验证。
+4. 将 swap chain 设置为外部 DirectComposition visual 的内容。
+5. 实现 PlatformSurfaceAttachment，将外部 IDCompositionVisual 作为 Windows 平台句柄提供给 GPUI Fast；通过 create_external_gpu_surface 注册到 GPUI 窗口。
+6. GPUI 管理视频表面的 bounds、clip 和 z-order；GPUI 基础画面在下方，视频画面在中间，GPUI 控件/覆盖层在上方。
+7. 音频仍由独立音频输出链路负责。以音频时钟为播放主时钟，视频按 PTS 调度，丢弃过期帧并限制队列长度。
+
+DirectComposition 文档允许把来自不同 DirectComposition device 的 visual 放入同一视觉树。因而视频生产者可以使用自己的 D3D11/DComp 设备创建视频 visual，再由 GPUI Fast 将该 visual 纳入窗口合成树；这避免了必须取得 GPUI 内部 D3D11 device 的前提。原型仍需在目标 Windows 环境确认设备/适配器组合、Present 行为和设备恢复。
+
+参考：
+- FFmpeg D3D11VA context：https://ffmpeg.org/doxygen/trunk/hwcontext__d3d11va_8h_source.html
+- FFmpeg D3D11VA frame descriptor：https://ffmpeg.org/doxygen/trunk/structAVD3D11FrameDescriptor.html
+- DirectComposition cross-device visual trees：https://learn.microsoft.com/en-us/windows/win32/directcomp/basic-concepts
+- DirectComposition visual SetContent：https://learn.microsoft.com/en-us/windows/win32/api/dcomp/nf-dcomp-idcompositionvisual-setcontent
+- DXGI composition swap chain：https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_2/nf-dxgi1_2-idxgifactory2-createswapchainforcomposition
+
+## 不采用动态纹理作为 Windows 硬件解码主路径的原因
+
+GPUI Fast 的 DynamicTexture 能避免每帧重建图集纹理，但 Windows D3D11 动态纹理实现当前接收 BGRA8 CPU 像素并上传到 D3D11 texture。GPUI Fast 的 WGPU GPU-written texture 路径不能直接等同于 Windows 默认 D3D11 renderer 的能力。
+
+因此：
+- 动态纹理可保留为 CPU 解码/软件解码兼容路径或诊断回退。
+- 不把它当作 D3D11VA 硬件帧零 CPU 读回的主路径。
+- 不因为 gpui_interop 的实验性 bite-gpui 依赖而提前切换 GPUI Kit 运行时。
+
+注意：DirectComposition 方案目标是避免 GPU→CPU→GPU 往返，不应未经测量称为严格零拷贝。NV12/P010 到显示格式的 GPU 转换、缓冲区复制和合成仍可能发生。
+
+## 关键风险与生命周期要求
+
+- **解码帧生命周期**：AVFrame 持有的 D3D11 纹理/数组切片不能在 GPU 视频处理命令尚未消费时提前归还解码池。需要有界帧环、D3D11 query/fence 或等价完成同步。
+- **Present 与 GPUI 合成节奏**：外部 swap chain 和 GPUI UI 可能独立提交。必须测试画面更新与 UI overlay 的帧同步、撕裂、延迟和掉帧。
+- **Seek**：Seek 时取消旧解码任务、清空过期帧、快速解码到目标时间戳附近，并只呈现最新有效帧。
+- **设备丢失**：视频设备和 GPUI compositor 可能分别重建；外部 surface 必须能重新绑定视觉对象、swap chain 和回调。
+- **尺寸与裁剪**：窗口缩放、DPI 变化、预览区滚动、圆角/裁剪和隐藏/显示都必须正确。
+- **色彩**：先验证 SDR NV12；P010、HDR、BT.2020、色彩范围和色彩空间元数据需要单独设计。
+- **多轨预览**：DirectComposition 外部 surface 只是最终视频画面入口。多轨混合、转场、滤镜和字幕仍由媒体/GPU 合成管线负责，不能把这些工作误认为 GPUI 会自动完成。
+
+## 原型验收顺序
+
+### Prototype A：GPUI Fast 外部表面基础验证
+- 仅在实验构建中启用 gpui-fast feature，不立即改变默认依赖选择。
+- 建立外部 DirectComposition visual 和 composition swap chain。
+- 显示测试色条/测试图，验证 GPUI 基础层、视频层、UI overlay 的顺序。
+- 验证移动、缩放、裁剪、隐藏/显示和窗口 resize。
+
+### Prototype B：FFmpeg D3D11VA 接入
+- 解码 SDR NV12 样本。
+- 将 D3D11VA 帧交给 D3D11 Video Processor 或 shader。
+- 输出到 composition swap chain。
+- 记录是否发生 CPU readback、GPU copy、Present 等待和帧队列积压。
+
+### Prototype C：播放器行为
+- 连续播放、暂停、逐帧、反复 Seek、快速拖动播放头。
+- 音频时钟同步、过期帧丢弃、长时间运行和设备重建。
+- 对比 LosslessCut 的连续 Seek 手感和播放稳定性。
+
+只有 Prototype A/B/C 在合理优化后仍无法达到产品目标，才评估 Chromium 原生播放 + FFmpeg 兼容播放的混合架构 C。
+
+## 当前尚未完成
+
+本研究尚未实现外部 surface、D3D11VA decoder、视频处理器、swap chain 或播放器。当前仓库仍处于媒体导入阶段；Phase 2 需要先完成这个最小原型，再建设完整播放线程和时间线预览。

@@ -24,11 +24,13 @@
 
 ## Phase 2 — 播放与预览技术验证
 
-- FFmpeg 解码线程与有界帧队列
-- 时间戳驱动播放、seek 和音视频同步
-- GPUI 预览表面与 GPU 纹理上传验证
-- 暂停、逐帧、快速拖动播放头和资源释放
-- 验收：长视频连续播放、反复 seek、切换素材不发生无界内存增长
+- [ ] 验证 GPUI Fast ExternalGpu + Windows DirectComposition 外部视频表面
+- [ ] 验证 FFmpeg D3D11VA 解码帧到 composition swap chain 的 GPU 路径
+- [ ] FFmpeg 解码线程与有界帧队列
+- [ ] 时间戳驱动播放、Seek 和音视频同步
+- [ ] 暂停、逐帧、快速拖动播放头和资源释放
+- [ ] CPU/GPU 资源往返、Present 节奏和长时间稳定性测试
+- 验收：长视频连续播放、反复 Seek、切换素材不发生无界内存增长；连续拖动 Seek 达到接近 LosslessCut 的响应。若 GPUI Fast DirectComposition 路线实测无法满足目标，再评估 Chromium 混合后备架构。详细设计见 VIDEO-PLAYBACK-ARCHITECTURE.md。
 
 ## Phase 3 — Playlist 快速剪辑
 
