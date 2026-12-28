@@ -70,8 +70,14 @@ pub enum MediaWorkerEvent {
 }
 
 enum MediaWorkerCommand {
-    Resize(u32, u32),
+    ResizePending,
     Shutdown,
+}
+
+#[derive(Default)]
+struct ResizeState {
+    pending: Option<(u32, u32)>,
+    command_queued: bool,
 }
 
 /// Owns the worker thread and its typed command/event channels.
@@ -81,6 +87,7 @@ enum MediaWorkerCommand {
 #[derive(Clone)]
 pub struct MediaWorkerHandle {
     commands: Sender<MediaWorkerCommand>,
+    resize_state: Arc<Mutex<ResizeState>>,
     failure: Arc<Mutex<Option<String>>>,
 }
 
@@ -90,9 +97,19 @@ impl MediaWorkerHandle {
             width > 0 && height > 0,
             "worker dimensions must be non-zero"
         );
-        self.commands
-            .send(MediaWorkerCommand::Resize(width, height))
-            .context("sending a resize command to the media worker")
+        let mut state = self
+            .resize_state
+            .lock()
+            .map_err(|_| anyhow::anyhow!("media worker resize state is poisoned"))?;
+        state.pending = Some((width, height));
+        if !state.command_queued {
+            state.command_queued = true;
+            if let Err(error) = self.commands.send(MediaWorkerCommand::ResizePending) {
+                state.command_queued = false;
+                return Err(error).context("sending a resize command to the media worker");
+            }
+        }
+        Ok(())
     }
 
     pub fn failure_reason(&self) -> Option<String> {
@@ -103,6 +120,7 @@ impl MediaWorkerHandle {
 pub struct MediaWorker {
     commands: Sender<MediaWorkerCommand>,
     events: Receiver<MediaWorkerEvent>,
+    resize_state: Arc<Mutex<ResizeState>>,
     failure: Arc<Mutex<Option<String>>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -113,16 +131,28 @@ impl MediaWorker {
 
         let (command_tx, command_rx) = mpsc::channel();
         let (event_tx, event_rx) = mpsc::channel();
+        let resize_state = Arc::new(Mutex::new(ResizeState::default()));
+        let worker_resize_state = resize_state.clone();
         let failure = Arc::new(Mutex::new(None));
         let worker_failure = failure.clone();
         let thread = thread::Builder::new()
             .name("easyedit-media-worker".to_owned())
-            .spawn(move || worker_thread(width, height, command_rx, event_tx, worker_failure))
+            .spawn(move || {
+                worker_thread(
+                    width,
+                    height,
+                    command_rx,
+                    event_tx,
+                    worker_resize_state,
+                    worker_failure,
+                )
+            })
             .context("starting the media worker thread")?;
 
         Ok(Self {
             commands: command_tx,
             events: event_rx,
+            resize_state,
             failure,
             thread: Some(thread),
         })
@@ -131,6 +161,7 @@ impl MediaWorker {
     pub fn handle(&self) -> MediaWorkerHandle {
         MediaWorkerHandle {
             commands: self.commands.clone(),
+            resize_state: self.resize_state.clone(),
             failure: self.failure.clone(),
         }
     }
@@ -199,6 +230,7 @@ fn worker_thread(
     height: u32,
     commands: Receiver<MediaWorkerCommand>,
     events: Sender<MediaWorkerEvent>,
+    resize_state: Arc<Mutex<ResizeState>>,
     failure: Arc<Mutex<Option<String>>>,
 ) {
     let apartment = match ComMta::initialize() {
@@ -213,7 +245,7 @@ fn worker_thread(
         }
     };
 
-    let result = run_worker(width, height, commands, &events);
+    let result = run_worker(width, height, commands, &events, &resize_state);
     // run_worker has returned, so all of its COM and D3D resources are gone.
     drop(apartment);
 
@@ -231,6 +263,7 @@ fn run_worker(
     height: u32,
     commands: Receiver<MediaWorkerCommand>,
     events: &Sender<MediaWorkerEvent>,
+    resize_state: &Arc<Mutex<ResizeState>>,
 ) -> Result<()> {
     let (gpu, composition, swap_chain, visual, marshaled_visual) =
         create_worker_surface(width, height)?;
@@ -245,12 +278,26 @@ fn run_worker(
     let mut current_size = (width, height);
     loop {
         match commands.recv() {
-            Ok(MediaWorkerCommand::Resize(next_width, next_height)) => {
-                if current_size == (next_width, next_height) {
-                    continue;
+            Ok(MediaWorkerCommand::ResizePending) => {
+                let pending_size = {
+                    let mut state = resize_state
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("media worker resize state is poisoned"))?;
+                    state.command_queued = false;
+                    state.pending.take()
+                };
+                if let Some((next_width, next_height)) = pending_size {
+                    if current_size != (next_width, next_height) {
+                        resize_worker_surface(
+                            &gpu,
+                            &composition,
+                            &swap_chain,
+                            next_width,
+                            next_height,
+                        )?;
+                        current_size = (next_width, next_height);
+                    }
                 }
-                resize_worker_surface(&gpu, &composition, &swap_chain, next_width, next_height)?;
-                current_size = (next_width, next_height);
             }
             Ok(MediaWorkerCommand::Shutdown) | Err(_) => break,
         }
