@@ -38,6 +38,8 @@ struct EasyEditApp {
     preview_retry_requested: bool,
     #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
     preview_worker_starting: bool,
+    #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
+    preview_generation: u64,
     // Drop the GPUI surface first, stop/join its producer next, then release
     // the UI-held COM proxies after the producer has relinquished its resources.
     #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
@@ -55,6 +57,7 @@ impl EasyEditApp {
     fn ensure_preview_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.preview_retry_requested {
             self.preview_retry_requested = false;
+            self.preview_generation = self.preview_generation.wrapping_add(1);
             let previous_id = self.preview_surface.borrow().as_ref().map(|surface| surface.id());
             if let Some(previous_id) = previous_id {
                 let removal = window
@@ -129,6 +132,7 @@ impl EasyEditApp {
 
         self.preview_attempted = true;
         self.preview_worker_starting = true;
+        let generation = self.preview_generation;
         match MediaWorker::start(640, 360) {
             Ok(worker) => {
                 self.preview_status = "正在启动独立媒体 GPU Worker…".to_owned();
@@ -141,6 +145,11 @@ impl EasyEditApp {
                         .await;
 
                     let _ = this.update(cx, |view, cx| {
+                        if view.preview_generation != generation {
+                            // A later explicit rebuild superseded this startup.
+                            // Drop the old worker on the UI task after this closure.
+                            return;
+                        }
                         view.preview_worker_starting = false;
                         match event {
                             Ok(MediaWorkerEvent::Ready(marshaled_visual)) => {
