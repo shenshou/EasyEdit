@@ -185,7 +185,7 @@ impl EasyEditApp {
                         cx.notify();
                     });
                 })
-                .detach_and_log_err(cx);
+                .detach();
             }
             Err(error) => {
                 self.preview_worker_starting = false;
