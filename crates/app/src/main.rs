@@ -19,7 +19,13 @@ use gpui_kit::component::{
 use gpui_kit::*;
 
 use easyedit_core::Project;
-use easyedit_media::{ProbeCancellation, ProbeError, ProbeOptions, import_media_with_options};
+use easyedit_media::{
+    MediaWorker, MediaWorkerEvent, ProbeCancellation, ProbeError, ProbeOptions,
+    import_media_with_options,
+};
+
+#[cfg(all(target_os = "windows", feature = "gpui-fast"))]
+use windows::Win32::Graphics::DirectComposition::IDCompositionVisual;
 use easyedit_portable::PortablePaths;
 
 struct EasyEditApp {
@@ -32,74 +38,150 @@ struct EasyEditApp {
     preview_attempted: bool,
     preview_retry_requested: bool,
     #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
+    preview_worker_starting: bool,
+    #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
+    preview_worker: Option<MediaWorker>,
+    #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
+    preview_media_visual: Option<IDCompositionVisual>,
+    #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
     preview_attachment: Option<std::rc::Rc<windows_gpu_surface::WindowsExternalGpuSurface>>,
     #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
-    preview_gpu_device: Option<std::rc::Rc<easyedit_media::MediaGpuDevice>>,
-    #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
     preview_surface: std::rc::Rc<std::cell::RefCell<Option<WindowCompositionSurface>>>,
+    #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
+    _preview_task: Option<Task<()>>,
 }
 
 impl EasyEditApp {
     #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
-    fn ensure_preview_surface(&mut self, window: &mut Window) {
-        if self.preview_attempted && !self.preview_retry_requested {
-            return;
-        }
-        self.preview_attempted = true;
-        self.preview_retry_requested = false;
-
-        if let Some(attachment) = &self.preview_attachment {
-            if let Some(reason) = attachment.fault_reason() {
-                self.preview_status = format!("GPU 预览设备已失效：{reason}");
-            }
-        }
-
-        let result = (|| -> anyhow::Result<(
-            WindowCompositionSurface,
-            std::rc::Rc<windows_gpu_surface::WindowsExternalGpuSurface>,
-            std::rc::Rc<easyedit_media::MediaGpuDevice>,
-        )> {
-            let previous_device_lost = self
-                .preview_attachment
-                .as_ref()
-                .is_some_and(|attachment| attachment.fault_reason().is_some());
-            let media_device = if previous_device_lost {
-                std::rc::Rc::new(easyedit_media::MediaGpuDevice::new_hardware()?)
-            } else if let Some(existing) = &self.preview_gpu_device {
-                existing.clone()
-            } else {
-                std::rc::Rc::new(easyedit_media::MediaGpuDevice::new_hardware()?)
-            };
-            let attachment = std::rc::Rc::new(windows_gpu_surface::WindowsExternalGpuSurface::new(
-                media_device.clone(), 640, 360,
-            )?);
-            let composition = window.enable_window_composition()?;
-            let replacement = composition.create_external_gpu_surface(attachment.clone())?;
-
-            if let Some(previous) = self.preview_surface.borrow().as_ref() {
-                if let Err(error) = composition.remove_surface(previous.id()) {
-                    if let Err(cleanup_error) = composition.remove_surface(replacement.id()) {
-                        eprintln!(
-                            "EasyEdit could not roll back replacement preview surface: {cleanup_error:#}"
-                        );
-                    }
-                    return Err(error).context("removing the previous preview surface");
+    fn ensure_preview_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preview_retry_requested {
+            self.preview_retry_requested = false;
+            let previous_id = self.preview_surface.borrow().as_ref().map(|surface| surface.id());
+            if let Some(previous_id) = previous_id {
+                let removal = window
+                    .enable_window_composition()
+                    .and_then(|composition| composition.remove_surface(previous_id));
+                if let Err(error) = removal {
+                    self.preview_status = format!("无法移除旧预览 Surface：{error:#}");
+                    eprintln!("{}", self.preview_status);
+                    return;
                 }
             }
 
-            Ok((replacement, attachment, media_device))
-        })();
+            *self.preview_surface.borrow_mut() = None;
+            self.preview_attachment = None;
+            self.preview_media_visual = None;
+            self.preview_worker.take();
+            self.preview_attempted = false;
+            self.preview_worker_starting = false;
+        }
 
-        match result {
-            Ok((surface, attachment, media_device)) => {
-                *self.preview_surface.borrow_mut() = Some(surface);
-                self.preview_attachment = Some(attachment);
-                self.preview_gpu_device = Some(media_device);
-                self.preview_status = "DirectComposition 外部 GPU Surface 已创建".to_owned();
+        if let Some(media_visual) = self.preview_media_visual.take() {
+            let result = (|| -> anyhow::Result<_> {
+                let worker = self
+                    .preview_worker
+                    .as_ref()
+                    .context("media worker disappeared before surface attachment")?;
+                let attachment = std::rc::Rc::new(
+                    windows_gpu_surface::WindowsExternalGpuSurface::new(
+                        media_visual,
+                        worker.handle(),
+                        640,
+                        360,
+                    )?,
+                );
+                let composition = window.enable_window_composition()?;
+                let surface = composition.create_external_gpu_surface(attachment.clone())?;
+                Ok((surface, attachment))
+            })();
+
+            match result {
+                Ok((surface, attachment)) => {
+                    *self.preview_surface.borrow_mut() = Some(surface);
+                    self.preview_attachment = Some(attachment);
+                    self.preview_status =
+                        "媒体 GPU Worker 已连接到 GPUI DirectComposition Surface".to_owned();
+                }
+                Err(error) => {
+                    self.preview_status = format!("DirectComposition Surface 接入失败：{error:#}");
+                    eprintln!("{}", self.preview_status);
+                }
+            }
+            cx.notify();
+            return;
+        }
+
+        if self.preview_attempted || self.preview_worker_starting {
+            if let Some(worker) = &self.preview_worker {
+                if let Ok(Some(event)) = worker.try_recv_event() {
+                    match event {
+                        MediaWorkerEvent::Failed(error) => {
+                            self.preview_status = format!("媒体 GPU Worker 失败：{error}");
+                        }
+                        MediaWorkerEvent::Stopped => {
+                            self.preview_status = "媒体 GPU Worker 已停止".to_owned();
+                        }
+                        MediaWorkerEvent::Ready(_) => {}
+                    }
+                }
+            }
+            return;
+        }
+
+        self.preview_attempted = true;
+        self.preview_worker_starting = true;
+        match MediaWorker::start(640, 360) {
+            Ok(worker) => {
+                self.preview_status = "正在启动独立媒体 GPU Worker…".to_owned();
+                let task = cx.spawn(async move |this, cx| {
+                    let (worker, event) = cx
+                        .background_spawn(async move {
+                            let event = worker.recv_event();
+                            (worker, event)
+                        })
+                        .await;
+
+                    let _ = this.update(cx, |view, cx| {
+                        view.preview_worker_starting = false;
+                        match event {
+                            Ok(MediaWorkerEvent::Ready(marshaled_visual)) => {
+                                match marshaled_visual.unmarshal() {
+                                    Ok(visual) => {
+                                        view.preview_media_visual = Some(visual);
+                                        view.preview_worker = Some(worker);
+                                        view.preview_status =
+                                            "媒体 GPU Worker 已就绪，正在连接预览层".to_owned();
+                                    }
+                                    Err(error) => {
+                                        view.preview_worker = Some(worker);
+                                        view.preview_status =
+                                            format!("COM Visual 解封送失败：{error:#}");
+                                    }
+                                }
+                            }
+                            Ok(MediaWorkerEvent::Failed(error)) => {
+                                view.preview_worker = Some(worker);
+                                view.preview_status = format!("媒体 GPU Worker 启动失败：{error}");
+                            }
+                            Ok(MediaWorkerEvent::Stopped) => {
+                                view.preview_worker = Some(worker);
+                                view.preview_status =
+                                    "媒体 GPU Worker 在初始化期间停止".to_owned();
+                            }
+                            Err(error) => {
+                                view.preview_worker = Some(worker);
+                                view.preview_status =
+                                    format!("无法接收媒体 GPU Worker 事件：{error:#}");
+                            }
+                        }
+                        cx.notify();
+                    });
+                });
+                self._preview_task = Some(task);
             }
             Err(error) => {
-                self.preview_status = format!("DirectComposition 预览重建失败：{error:#}");
-                eprintln!("{}", self.preview_status);
+                self.preview_worker_starting = false;
+                self.preview_status = format!("无法启动媒体 GPU Worker：{error:#}");
             }
         }
     }
@@ -265,7 +347,7 @@ impl Drop for EasyEditApp {
 impl Render for EasyEditApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
-        self.ensure_preview_surface(window);
+        self.ensure_preview_surface(window, cx);
         div()
             .flex()
             .flex_col()
@@ -409,11 +491,17 @@ fn main() {
                 preview_attempted: false,
                 preview_retry_requested: false,
                 #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
+                preview_worker_starting: false,
+                #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
+                preview_worker: None,
+                #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
+                preview_media_visual: None,
+                #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
                 preview_attachment: None,
                 #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
-                preview_gpu_device: None,
-                #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
                 preview_surface: std::rc::Rc::new(std::cell::RefCell::new(None)),
+                #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
+                _preview_task: None,
             })
         })
         .detach_and_log_err(cx);
