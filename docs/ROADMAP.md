@@ -26,7 +26,7 @@
 
 - [ ] Prototype A：验证 GPUI Fast ExternalGpu + Windows DirectComposition 外部 GPU 表面（代码骨架已加入，待 Windows 编译与运行验收）
 - [x] 锁定 FFmpeg 9.1 / `ffmpeg-sys-next` 9.1.1 为首选组合，并确认 FFMPEG_DIR / vcpkg / bindgen 构建机制与许可证边界（尚未添加依赖或验证 Windows SDK 构建）
-- [ ] Prototype B：验证 FFmpeg D3D11VA 解码帧到 composition swap chain 的 GPU 路径
+- [ ] Prototype B：按 FFmpeg 9.1 自定义 D3D11VA Device 流程接入解码器，验证 AVFrame texture/array-slice 引用及 GPU 完成同步
 - [ ] FFmpeg 解码线程与有界帧队列
 - [ ] 时间戳驱动播放、Seek 和音视频同步
 - [ ] 暂停、逐帧、快速拖动播放头和资源释放

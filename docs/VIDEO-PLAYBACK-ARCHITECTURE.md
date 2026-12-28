@@ -137,6 +137,29 @@ FFmpeg 对自定义 D3D11 Device 的引用计数也必须显式处理：D3D11VA 
 - Microsoft D3D11_CREATE_DEVICE_VIDEO_SUPPORT：https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ne-d3d11-d3d11_create_device_flag
 - Microsoft ID3D11Multithread：https://learn.microsoft.com/en-us/windows/win32/api/d3d10/nn-d3d10-id3d10multithread
 
+### FFmpeg 9.1 自定义 D3D11VA Device 初始化流程
+
+Prototype B 不应让 FFmpeg 再创建第二个独立 D3D11 Device；第一条集成路径应把媒体子系统已经创建并启用视频能力/多线程保护的 D3D11 Device 交给 FFmpeg。FFmpeg 9.1 的调用顺序如下：
+
+1. 使用 `avcodec_get_hw_config(codec, index)` 遍历解码器硬件配置，选择同时声明 `AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX` 与 `AV_HWDEVICE_TYPE_D3D11VA` 的配置，并记录其硬件像素格式（通常为 `AV_PIX_FMT_D3D11`）。
+2. 调用 `av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D11VA)`，从返回的 `AVBufferRef.data` 取得 `AVHWDeviceContext`，再取得其 `hwctx` 并转换为 `AVD3D11VADeviceContext`。
+3. 将应用持有的 `ID3D11Device`（可同时显式提供 immediate context）以独立 COM 引用写入 D3D11VA context。FFmpeg 的销毁路径会 Release 这些接口，因此每个写入字段都必须交付独立引用；不能只复制裸指针。
+4. 在填充完所有必需字段后调用 `av_hwdevice_ctx_init`。初始化完成后不再修改 `AVD3D11VADeviceContext`。
+5. 将硬件设备引用通过 `av_buffer_ref` 赋给 `AVCodecContext.hw_device_ctx`，并设置 `get_format` 回调，从解码器提供的候选格式中选择 D3D11 硬件格式。
+6. 打开解码器并正常执行 send/receive。若硬件配置不存在、设备初始化失败或驱动不支持所需 profile，选择软件像素格式回退；不要把硬件解码不可用视为媒体文件不可导入。
+
+SDL 的 FFmpeg 集成测试也采用 `av_hwdevice_ctx_alloc` + 赋值 D3D11 device/context + 显式 `AddRef` + `av_hwdevice_ctx_init` 的方式，验证了“将既有 D3D11 Device 交给 FFmpeg”的公开 API 路径，不需要额外的 C++ bridge。
+
+**帧读取规则：**普通 D3D11VA 解码帧的纹理位于 `AVFrame.data[0]`，array slice index 位于 `AVFrame.data[1]`。不要把 `AVFrame.buf[0]->data` 强制转换为 `AVD3D11FrameDescriptor`：该 descriptor 主要服务于自定义 frame pool，FFmpeg 文档明确说明普通 AVFrame 的 AVBufferRef 不保证指向此结构。必须保留 AVFrame 引用以维持纹理引用计数。
+
+FFmpeg 默认 D3D11VA frames pool 在有固定初始池大小时使用 array texture；硬件解码需要单个 array texture。初期应使用 FFmpeg 管理的默认 frames pool，避免自行分配 decoder output texture pool。后续若需要 shader 直接读取 NV12/P010，再显式评估 `AVD3D11VADeviceContext.BindFlags` 中的 shader-resource 标志；第一版优先走 D3D11 Video Processor，减少对特殊纹理绑定组合的依赖。
+
+参考：
+- FFmpeg 9.1 官方硬件解码示例：https://ffmpeg.org/doxygen/9.1/hw_decode_8c-example.html
+- FFmpeg D3D11VA context：https://github.com/FFmpeg/FFmpeg/blob/n9.1/libavutil/hwcontext_d3d11va.h
+- SDL FFmpeg 硬件解码测试（传递既有 D3D11 Device）：https://github.com/libsdl-org/SDL/blob/main/test/testffmpeg.c
+- AVHWDeviceContext 初始化契约：https://ffmpeg.org/doxygen/trunk/structAVHWDeviceContext.html
+
 ### FFmpeg D3D11VA 帧引用与 GPU 完成同步
 
 `AVD3D11FrameDescriptor` 描述的是 `ID3D11Texture2D*` 与纹理数组切片索引；不能只保存裸纹理指针并立即释放原始 `AVFrame`。帧引用必须持续有效，直到视频处理器/shader 已经不再读取该解码表面。
