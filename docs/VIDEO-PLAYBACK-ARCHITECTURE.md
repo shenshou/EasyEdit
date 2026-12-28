@@ -1,6 +1,6 @@
 # 视频播放与预览呈现架构研究
 
-> 状态：Prototype A 的 Windows 代码骨架已加入开发分支，包含 D3D11 静态测试帧、独立 DirectComposition Visual、外部 Surface attachment 和 GPUI 布局定位；尚未完成 Windows 编译及目标机器运行验证。本文件记录决策边界，不代表视频播放功能已经完成。
+> 状态：Prototype A 已加入 Windows 媒体 worker、D3D11 静态测试帧、COM-marshaled DirectComposition child Visual、独立 UI wrapper Surface、尺寸命令通道和显式重建路径；代码尚未完成 Windows 编译及目标机器运行验证。本文件记录决策边界，不代表视频播放功能已经完成。
 
 ## 结论
 
@@ -301,7 +301,7 @@ GPUI Fast 的 DynamicTexture 能避免每帧重建图集纹理，但 Windows D3D
 - Worker 通过 CoMarshalInterThreadInterfaceInStream(IDCompositionVisual::IID, ...) 封送 child Visual。
 - MarshaledVisual 是唯一允许跨线程传递的 COM 相关包装。windows-rs 0.62.2 将 IStream 标记为 !Send；Rust 侧只对这一种由 COM inter-thread marshaling API 创建的 stream 使用局部 unsafe impl Send。接收端必须在 GPUI 已初始化的 STA 中调用 MarshaledVisual::unmarshal()，由 CoGetInterfaceAndReleaseStream 消费 stream 并取得 Visual proxy。不得将此做法推广到 ID3D11Device、IDXGISwapChain、IDCompositionVisual 或其他普通 COM wrapper。
 - GPUI Fast 0.1.24 的 WindowsPlatform::new 通过 OleInitialize 初始化窗口 STA；媒体 worker 独立使用 MTA。不要在 GPUI UI 线程再次强制切换 COM apartment。
-- Worker 命令目前限定为 Resize(width, height) 与 Shutdown；事件为 Ready(marshaled visual)、Failed、Stopped。没有把 decoder、seek、frame queue 等尚未实现的状态提前塞进协议。
+- Worker 命令目前限定为 Resize(width, height) 与 Shutdown；事件为 Ready(marshaled visual)、Failed、Stopped。worker 失败原因通过共享只读状态暴露给 Surface host，避免设备失效后重复提交 resize。没有把 decoder、seek、frame queue 等尚未实现的状态提前塞进协议。
 - MediaWorker 的 Drop 会发送 Shutdown 并 join；worker 先释放 child Visual、SwapChain、DirectComposition device、D3D11 owner，再退出 COM apartment 并报告停止。UI 侧必须在 worker 停止后释放其持有的 child Visual proxy / wrapper visual 最后引用。
 
 ### 当前集成边界
