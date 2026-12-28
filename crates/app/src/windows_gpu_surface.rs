@@ -39,9 +39,9 @@ pub struct WindowsExternalGpuSurface {
     /// UI-side device: owns the wrapper visual whose bounds GPUI updates.
     composition_device: IDCompositionDevice,
     /// Media-side device: owns the child visual and its video content.
-    media_composition_device: IDCompositionDevice,
+    _media_composition_device: IDCompositionDevice,
     visual: IDCompositionVisual,
-    media_visual: IDCompositionVisual,
+    _media_visual: IDCompositionVisual,
     clip: IDCompositionRectangleClip,
     hidden_effect: IDCompositionEffectGroup,
     media_device: Rc<MediaGpuDevice>,
@@ -108,7 +108,7 @@ impl WindowsExternalGpuSurface {
             media_visual.SetContent(&swap_chain)?;
             // Cross-device visual parenting is supported by DirectComposition.
             // Each device commits only the properties of the visuals it created.
-            visual.AddVisual(&media_visual, true.into(), None)?;
+            visual.AddVisual(&media_visual, true, None)?;
             visual.SetClip(&clip)?;
             hidden_effect.SetOpacity2(0.0)?;
             media_composition_device.Commit()?;
@@ -117,9 +117,9 @@ impl WindowsExternalGpuSurface {
 
         Ok(Self {
             composition_device,
-            media_composition_device,
+            _media_composition_device: media_composition_device,
             visual,
-            media_visual,
+            _media_visual: media_visual,
             clip,
             hidden_effect,
             media_device,

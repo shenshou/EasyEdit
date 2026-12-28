@@ -109,6 +109,8 @@ Microsoft 明确指出，同一个 Immediate Context 不应由多个线程并发
 DirectComposition 的线程规则不同：其 API 可从多个线程调用，但同一个 `IDCompositionDevice` 上并发修改与 `Commit` 不保证事务边界；一次 Commit 可能提交来自多个线程的混合批次。官方同时支持跨设备 Visual Tree，允许不同 DirectComposition device 创建的 Visual 出现在同一棵视觉树中，并由各自 device 独立 Commit。
 参考：https://learn.microsoft.com/en-us/windows/win32/directcomp/architecture-and-components
 
+Rust windows 0.62.2 对应的 `IDCompositionVisual::AddVisual` 投影使用 Rust `bool` 参数（而非 Win32 `BOOL`），调用点按该生成签名传递。
+
 DirectComposition 双事务域已落实到 Prototype A 的静态 GPU Surface：GPUI-facing attachment 暴露 UI 侧 wrapper Visual；其子级 media Visual 与 wrapper 来自两个独立的 DirectComposition device。SwapChain 仍由 D3D11 媒体设备创建，并作为 media Visual 的内容。GPUI 的 bounds、clip、visibility 与 compositor-recreated 提交只操作 wrapper 所属的 UI device；媒体内容更新则由 media device 提交。当前两套 device 仍在 GPUI 窗口线程创建和驱动，尚未迁移到独立 worker，因此这一步只验证并建立了提交域边界，并不代表已经实现并发呈现。
 
 专用 worker 的目标结构是在此基础上把 D3D11 device、swap chain、媒体侧 DirectComposition device 与 media Visual 的所有权整体迁移到媒体 worker；GPUI/UI 侧继续持有独立 device 和 wrapper Visual，媒体 Visual 作为跨设备子树接入 wrapper。双方只提交各自创建的 Visual，避免 UI 布局提交与视频生产者提交争用同一 DComp batch，同时保留 GPUI 管理最终 UI 层级的能力。
