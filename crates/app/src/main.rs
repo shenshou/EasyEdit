@@ -501,6 +501,8 @@ fn main() {
                 #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
                 preview_worker_starting: false,
                 #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
+                preview_generation: 0,
+                #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
                 preview_worker: None,
                 #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
                 preview_media_visual: None,
