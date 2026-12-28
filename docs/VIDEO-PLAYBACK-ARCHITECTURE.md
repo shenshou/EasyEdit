@@ -105,13 +105,14 @@ Prototype A 在交换链调整、Present 或 DirectComposition 更新返回错�
 
 D3D11 immediate context 默认不提供多线程保护。进入 FFmpeg D3D11VA 阶段后，若解码器和预览输出共用同一 D3D11 device/context，必须建立双方共同遵守的同步边界：
 
-- FFmpeg 的 `AVD3D11VADeviceContext::lock/unlock` 回调可保护 FFmpeg 对 `device_context` 和 `video_context` 的调用；FFmpeg 未提供回调时会使用自己的内部互斥锁。该锁不会自动覆盖 EasyEdit 自己发出的 D3D11 命令，也不保护 FFmpeg 的全部解码器状态。
-- 首选评估 `ID3D11Multithread` 作为共同的递归临界区：FFmpeg 的 lock/unlock 回调与 EasyEdit 的 GPU 提交路径必须进入同一个临界区。不能让 FFmpeg 使用内部锁、而应用侧另用一把互不相干的锁。
-- `ID3D11Multithread::SetMultithreadProtected(TRUE)` 会为 immediate-context 调用增加运行时保护开销；应在接入后测量开销，并确认显式 Enter/Leave 的临界区边界与 FFmpeg 回调配对正确。不要在尚无并发调用的 Prototype A 静态路径中提前打开这项开销。
-- 解码器状态、packet/frame 队列、seek generation 和取消状态仍需各自的同步；D3D11 context 锁不能替代这些锁。
+- FFmpeg 的 `AVD3D11VADeviceContext::lock/unlock` 回调保护 FFmpeg 对 `device_context`、`video_context` 及内部 staging texture 的相关调用；若调用方未提供回调，FFmpeg 使用自己的递归 Win32 mutex。该锁不会覆盖 EasyEdit 自己发出的 D3D11 命令，也不保护 FFmpeg 的全部解码器状态。
+- **首选基线是启用 D3D11 runtime multithread protection**：在共享设备上查询 `ID3D11Multithread` 并调用 `SetMultithreadProtected(TRUE)`。这样 D3D11 runtime 会序列化跨线程的 immediate-context 调用，应用侧无需再为每个普通 context 方法调用手动包一把独立锁。FFmpeg 自己的递归 mutex 仍然用于它的锁回调/内部 staging 路径，两层保护各自负责不同边界。
+- 若后续实测证明 runtime protection 的开销不可接受，才评估关闭该层并提供自定义 `lock/unlock` 回调：回调和 EasyEdit 的 GPU 提交必须共同使用同一个递归 Win32 mutex。此方案更容易遗漏调用点，不作为第一版。
+- `ID3D11Multithread::Enter/Leave` 可用于显式包围多个 context 操作的更大临界区；使用前必须确认与 FFmpeg 回调锁的嵌套顺序，避免反向锁序造成死锁。启用 runtime protection 后不要无目的地再叠加第二把应用级 context mutex。
+- 解码器状态、packet/frame 队列、seek generation 和取消状态仍需各自的同步；D3D11 runtime protection 不替代这些锁。
 - 所有跨线程传递的 COM 接口、FFmpeg buffer 和回调上下文必须有明确所有权与销毁顺序。销毁 decoder/device 前先停止并 join 解码线程，再释放仍被 GPU 使用的帧。
 
-因此，Prototype B 的设备策略仍以“一个媒体 D3D11 device”为优先，但共用 immediate context 必须以统一递归锁为前提。如果该锁导致可测量的解码/渲染争用，再评估专用解码设备与共享资源路径；不能在没有验证共享纹理格式、数组切片、同步原语和驱动兼容性的情况下直接拆成两个设备。
+因此，Prototype B 的设备策略仍以“一个媒体 D3D11 device”为优先。共享 immediate context 的第一版基于 D3D11 runtime multithread protection；若后续测得同步成本过高，再评估共享递归 Win32 mutex或专用解码设备与共享资源路径。不能在没有验证共享纹理格式、数组切片、同步原语和驱动兼容性的情况下直接拆成两个设备。
 
 参考：
 - Microsoft ID3D11Multithread：https://learn.microsoft.com/en-us/windows/win32/api/d3d11_4/nn-d3d11_4-id3d11multithread
