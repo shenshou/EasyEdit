@@ -74,6 +74,20 @@ enum MediaWorkerCommand {
 ///
 /// Dropping the handle requests shutdown and joins the worker. The worker
 /// releases all media COM/GPU objects before it reports Stopped.
+#[derive(Clone)]
+pub struct MediaWorkerHandle {
+    commands: Sender<MediaWorkerCommand>,
+}
+
+impl MediaWorkerHandle {
+    pub fn resize(&self, width: u32, height: u32) -> Result<()> {
+        anyhow::ensure!(width > 0 && height > 0, "worker dimensions must be non-zero");
+        self.commands
+            .send(MediaWorkerCommand::Resize(width, height))
+            .context("sending a resize command to the media worker")
+    }
+}
+
 pub struct MediaWorker {
     commands: Sender<MediaWorkerCommand>,
     events: Receiver<MediaWorkerEvent>,
@@ -98,11 +112,17 @@ impl MediaWorker {
         })
     }
 
+    pub fn handle(&self) -> MediaWorkerHandle {
+        MediaWorkerHandle { commands: self.commands.clone() }
+    }
+
     pub fn resize(&self, width: u32, height: u32) -> Result<()> {
-        anyhow::ensure!(width > 0 && height > 0, "worker dimensions must be non-zero");
-        self.commands
-            .send(MediaWorkerCommand::Resize(width, height))
-            .context("sending a resize command to the media worker")
+        self.handle().resize(width, height)
+    }
+
+    /// Waits for the next worker event. Call from a background executor.
+    pub fn recv_event(&self) -> Result<MediaWorkerEvent> {
+        self.events.recv().context("waiting for a media worker event")
     }
 
     pub fn try_recv_event(&self) -> Result<Option<MediaWorkerEvent>> {
