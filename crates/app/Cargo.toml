@@ -9,8 +9,13 @@ rust-version.workspace = true
 name = "easyedit"
 path = "src/main.rs"
 
+[features]
+default = ["gpui-pre"]
+gpui-pre = ["gpui-kit/gpui-pre"]
+gpui-fast = ["gpui-kit/gpui-fast"]
+
 [dependencies]
-gpui-kit = "=1.1.0"
+gpui-kit = { version = "=1.1.0", default-features = false, features = ["component", "assets", "x11", "web-threads"] }
 easyedit-core = { path = "../core" }
 easyedit-media = { path = "../media" }
 easyedit-portable = { path = "../portable" }

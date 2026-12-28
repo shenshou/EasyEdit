@@ -12,7 +12,7 @@ Chromium 混合架构 C 仍然保留，但只有在这条原生路径经过合�
 
 ## 为什么优先验证 DirectComposition 外部表面
 
-GPUI Kit 1.1.0 提供可选的 GPUI Fast 后端。启用 gpui-fast feature 后，应用仍可通过 gpui_kit facade 使用所选后端的 GPUI 类型；不需要应用自行维护 GPUI fork。当前 EasyEdit 仍使用默认后端，暂不切换。
+GPUI Kit 1.1.0 提供可选的 GPUI Fast 后端。EasyEdit 已在应用 crate 中增加互斥的 `gpui-pre` 与 `gpui-fast` 构建 feature：默认仍使用 `gpui-pre`；实验构建可通过 `cargo check -p easyedit-app --no-default-features --features gpui-fast` 选择 Fast。两种构建仍通过 `gpui_kit::*` facade 使用对应后端，无需应用自行维护 GPUI fork。代码会在两个 feature 同时启用或均未启用时明确报错。当前默认构建不切换后端。
 
 GPUI Fast 0.1.24 的公开 API 包含：
 

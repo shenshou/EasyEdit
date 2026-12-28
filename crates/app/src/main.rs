@@ -1,3 +1,9 @@
+#[cfg(all(feature = "gpui-pre", feature = "gpui-fast"))]
+compile_error!("Select exactly one GPUI backend: gpui-pre or gpui-fast.");
+
+#[cfg(not(any(feature = "gpui-pre", feature = "gpui-fast")))]
+compile_error!("Select a GPUI backend: gpui-pre or gpui-fast.");
+
 use std::path::PathBuf;
 
 use gpui_kit::component::ActiveTheme as _;
