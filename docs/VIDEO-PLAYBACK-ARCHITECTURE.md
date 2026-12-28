@@ -99,25 +99,24 @@ Prototype A 在交换链调整、Present 或 DirectComposition 更新返回错�
 - Microsoft D3D11 device-removed recovery：https://learn.microsoft.com/en-us/windows/uwp/gaming/handling-device-lost-scenarios
 - DXGI error definitions：https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/dxgi-error
 
-### D3D11 immediate context 的线程同步契约
+### D3D11 设备所有权与线程同步契约
 
-当前 Prototype A 的 D3D11 immediate context 只由 GPUI 窗口线程使用；这符合当前静态测试帧实现，但不能直接扩展成“FFmpeg 解码线程和 GPUI 线程随意共用 context”。
+当前 Prototype A 的 Immediate Context 只由 GPUI 窗口线程使用。媒体层现在负责创建并持有 D3D11 Device、Immediate Context 与从 Immediate Context 查询到的 `ID3D11Multithread`；窗口 Surface 不再创建独立 D3D11 Device，而是引用同一个 `MediaGpuDevice`。
 
-D3D11 immediate context 默认不提供多线程保护。进入 FFmpeg D3D11VA 阶段后，若解码器和预览输出共用同一 D3D11 device/context，必须建立双方共同遵守的同步边界：
+Microsoft 明确指出，同一个 Immediate Context 不应由多个线程并发使用；DXGI 操作（尤其 SwapChain Present/ResizeBuffers）也应与 Immediate Context 使用保持在同一线程。windows-rs 对 COM 接口的 `Send/Sync` 标记不改变这项 Direct3D 运行时约束。
+参考：https://learn.microsoft.com/en-us/windows/desktop/direct3d11/overviews-direct3d-11-render-multi-thread-intro
 
-- FFmpeg 的 `AVD3D11VADeviceContext::lock/unlock` 回调保护 FFmpeg 对 `device_context`、`video_context` 及内部 staging texture 的相关调用；若调用方未提供回调，FFmpeg 使用自己的递归 Win32 mutex。该锁不会覆盖 EasyEdit 自己发出的 D3D11 命令，也不保护 FFmpeg 的全部解码器状态。
-- **首选基线是启用 D3D11 runtime multithread protection**：在共享设备上查询 `ID3D11Multithread` 并调用 `SetMultithreadProtected(TRUE)`。这样 D3D11 runtime 会序列化跨线程的 immediate-context 调用，应用侧无需再为每个普通 context 方法调用手动包一把独立锁。FFmpeg 自己的递归 mutex 仍然用于它的锁回调/内部 staging 路径，两层保护各自负责不同边界。
-- 若后续实测证明 runtime protection 的开销不可接受，才评估关闭该层并提供自定义 `lock/unlock` 回调：回调和 EasyEdit 的 GPU 提交必须共同使用同一个递归 Win32 mutex。此方案更容易遗漏调用点，不作为第一版。
-- `ID3D11Multithread::Enter/Leave` 可用于显式包围多个 context 操作的更大临界区；使用前必须确认与 FFmpeg 回调锁的嵌套顺序，避免反向锁序造成死锁。启用 runtime protection 后不要无目的地再叠加第二把应用级 context mutex。
-- 解码器状态、packet/frame 队列、seek generation 和取消状态仍需各自的同步；D3D11 runtime protection 不替代这些锁。
-- 所有跨线程传递的 COM 接口、FFmpeg buffer 和回调上下文必须有明确所有权与销毁顺序。销毁 decoder/device 前先停止并 join 解码线程，再释放仍被 GPU 使用的帧。
+同步边界如下：
 
-因此，Prototype B 的设备策略仍以“一个媒体 D3D11 device”为优先。共享 immediate context 的第一版基于 D3D11 runtime multithread protection；若后续测得同步成本过高，再评估共享递归 Win32 mutex或专用解码设备与共享资源路径。不能在没有验证共享纹理格式、数组切片、同步原语和驱动兼容性的情况下直接拆成两个设备。
-
-参考：
-- Microsoft ID3D11Multithread：https://learn.microsoft.com/en-us/windows/win32/api/d3d11_4/nn-d3d11_4-id3d11multithread
-- Microsoft SetMultithreadProtected：https://learn.microsoft.com/en-us/windows/win32/api/d3d11_4/nf-d3d11_4-id3d11multithread-setmultithreadprotected
-- FFmpeg AVD3D11VADeviceContext：https://ffmpeg.org/doxygen/trunk/structAVD3D11VADeviceContext.html
+- `MediaGpuDevice` 当前使用线程亲和标记，禁止将这个原型 owner 移动或共享到其他线程。应用侧通过 RAII guard 调用同一个 `ID3D11Multithread.Enter/Leave`，包围需要保持顺序的 Immediate Context 命令组。
+- 创建设备时启用 `D3D11_CREATE_DEVICE_VIDEO_SUPPORT`、`D3D11_CREATE_DEVICE_BGRA_SUPPORT` 与 `SetMultithreadProtected(TRUE)`。Runtime protection 会增加每次 Immediate Context 调用的同步开销；`Enter/Leave` 用于包围更大的有序临界区。
+参考：https://learn.microsoft.com/en-us/windows/win32/api/d3d11_4/nn-d3d11_4-id3d11multithread
+- FFmpeg 的 `AVD3D11VADeviceContext.lock/unlock` 默认使用 FFmpeg 自己的递归 mutex（若调用方未提供回调）。该内部 mutex 不会自动与 EasyEdit 的 D3D11 临界区合并，也不保护应用发出的命令。
+- Prototype B 接入时，FFmpeg 的自定义 `lock/unlock` 回调必须进入/退出同一个 `ID3D11Multithread` 临界区；`lock_ctx` 与 COM 接口引用必须覆盖整个 FFmpeg hardware device 生命周期。FFmpeg 要求底层锁可递归；回调只保护其对 `device_context`、`video_context` 与内部 staging texture 的访问，不保护 decoder state。
+参考：https://ffmpeg.org/doxygen/trunk/structAVD3D11VADeviceContext.html
+- packet/frame 队列、seek generation、取消状态仍需独立同步；D3D11 临界区不替代解码器状态管理。FFmpeg 接管 COM 接口时必须交付独立引用。
+- **启用异步解码前必须完成线程模型迁移**：专用媒体/呈现 worker 统一拥有 `MediaGpuDevice`、Immediate Context、视频处理器与 Composition SwapChain，并在该线程执行 FFmpeg D3D11VA 调用及 DXGI Present/ResizeBuffers。GPUI 线程只更新布局、可见性和 DirectComposition visual 元数据。当前 Prototype A 仍运行于 GPUI 窗口线程，尚未达到该目标。
+- 销毁顺序为停止并 join 媒体 worker、释放 decoder 与 FFmpeg hardware device，再释放设备 owner；设备丢失后整体重建设备域。
 
 ### 外部 D3D11 Device 的创建与线程保护
 
@@ -126,7 +125,7 @@ FFmpeg 9.1 的 D3D11VA 实现区分“由 FFmpeg 自己创建设备”和“调�
 - FFmpeg 自己创建设备时，使用 `D3D11_CREATE_DEVICE_VIDEO_SUPPORT`，随后查询 `ID3D10Multithread` 并调用 `SetMultithreadProtected(TRUE)`。
 - 调用方通过 `av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D11VA)` 提供已有设备时，`d3d11va_device_init` 会设置递归锁回调（如果调用方没有提供），获取 immediate context、video device 和 video context；但这条初始化路径不会替调用方打开 D3D11 runtime multithread-protection layer。
 
-因此，EasyEdit 若把自有设备交给 FFmpeg，必须在创建设备时包含 `D3D11_CREATE_DEVICE_VIDEO_SUPPORT`，并在设备交接前查询 `ID3D11Multithread`、启用 `SetMultithreadProtected(TRUE)`。Prototype A 已按此要求调整设备创建和初始化：保留 BGRA 支持，同时启用 Video Support 与 D3D11 multithread protection。真实设备兼容性仍须在 Windows 目标机验证；若硬件驱动不支持视频设备创建，播放器后续必须提供软件解码回退，而不是把硬件解码失败当成整个应用无法启动。
+因此，EasyEdit 若把自有设备交给 FFmpeg，必须在创建设备时包含 `D3D11_CREATE_DEVICE_VIDEO_SUPPORT`，并在设备交接前查询 `ID3D11Multithread`、启用 `SetMultithreadProtected(TRUE)`。媒体层的 `MediaGpuDevice` 已接管设备创建：保留 BGRA 支持，同时启用 Video Support 与 D3D11 multithread protection。真实设备兼容性仍须在 Windows 目标机验证；若硬件驱动不支持视频设备创建，播放器后续必须提供软件解码回退，而不是把硬件解码失败当成整个应用无法启动。
 
 开启 multithread protection 会为 immediate-context 调用增加同步开销。它是先保证共享 context 正确性的基线，后续应在解码与呈现并发压力测试中测量；若成本过高，再评估由 FFmpeg 回调和应用 GPU 提交共同使用的递归 Win32 mutex。不要让 FFmpeg 的内部 mutex 与应用侧另一把无关 mutex 被误认为同一把锁。
 
@@ -268,4 +267,4 @@ GPUI Fast 的 DynamicTexture 能避免每帧重建图集纹理，但 Windows D3D
 
 ## 当前尚未完成
 
-当前仓库已包含 Prototype A 的外部 surface 代码骨架与静态 GPU 测试帧，但尚未完成 Windows 目标环境的编译、桌面运行及交互验收；D3D11VA decoder、视频处理器和完整播放器仍未实现。Phase 2 的下一项门槛是完成 Prototype A 的 Windows 编译与运行验收，再进入 FFmpeg D3D11VA 接入。
+当前仓库已将 D3D11 Device/Immediate Context/Multithread 接口的所有权从窗口 Surface 移入 `easyedit-media::MediaGpuDevice`；Prototype A Surface 通过该 owner 使用同一设备。当前 owner 仍刻意限制在创建它的线程，尚未迁移到专用媒体/呈现 worker。Prototype A 尚未完成 Windows 目标环境的编译、桌面运行及交互验收；D3D11VA decoder、视频处理器和完整播放器仍未实现。下一项门槛是完成 Windows 编译与运行验收，并在启用异步解码前完成 worker 线程模型设计。

@@ -1,5 +1,12 @@
 //! FFmpeg/FFprobe integration and media-file import metadata extraction.
-//! This crate owns process invocation; it does not decode or render media frames.
+//! This crate owns process invocation and media-device ownership; decoding and rendering
+//! are introduced in subsequent playback stages.
+
+#[cfg(target_os = "windows")]
+mod windows_gpu;
+
+#[cfg(target_os = "windows")]
+pub use windows_gpu::{D3D11ContextGuard, MediaGpuDevice};
 
 use std::{
     fs,

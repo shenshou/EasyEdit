@@ -34,6 +34,8 @@ struct EasyEditApp {
     #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
     preview_attachment: Option<std::rc::Rc<windows_gpu_surface::WindowsExternalGpuSurface>>,
     #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
+    preview_gpu_device: Option<std::rc::Rc<easyedit_media::MediaGpuDevice>>,
+    #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
     preview_surface: std::rc::Rc<std::cell::RefCell<Option<WindowCompositionSurface>>>,
 }
 
@@ -55,9 +57,19 @@ impl EasyEditApp {
         let result = (|| -> anyhow::Result<(
             WindowCompositionSurface,
             std::rc::Rc<windows_gpu_surface::WindowsExternalGpuSurface>,
+            std::rc::Rc<easyedit_media::MediaGpuDevice>,
         )> {
+            let previous_device_lost = self.preview_attachment.as_ref()
+                .is_some_and(|attachment| attachment.fault_reason().is_some());
+            let media_device = if previous_device_lost {
+                std::rc::Rc::new(easyedit_media::MediaGpuDevice::new_hardware()?)
+            } else if let Some(existing) = &self.preview_gpu_device {
+                existing.clone()
+            } else {
+                std::rc::Rc::new(easyedit_media::MediaGpuDevice::new_hardware()?)
+            };
             let attachment = std::rc::Rc::new(windows_gpu_surface::WindowsExternalGpuSurface::new(
-                640, 360,
+                media_device.clone(), 640, 360,
             )?);
             let composition = window.enable_window_composition()?;
             let replacement = composition.create_external_gpu_surface(attachment.clone())?;
@@ -73,13 +85,14 @@ impl EasyEditApp {
                 }
             }
 
-            Ok((replacement, attachment))
+            Ok((replacement, attachment, media_device))
         })();
 
         match result {
-            Ok((surface, attachment)) => {
+            Ok((surface, attachment, media_device)) => {
                 *self.preview_surface.borrow_mut() = Some(surface);
                 self.preview_attachment = Some(attachment);
+                self.preview_gpu_device = Some(media_device);
                 self.preview_status = "DirectComposition 外部 GPU Surface 已创建".to_owned();
             }
             Err(error) => {
@@ -395,6 +408,8 @@ fn main() {
                 preview_retry_requested: false,
                 #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
                 preview_attachment: None,
+                #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
+                preview_gpu_device: None,
                 #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
                 preview_surface: std::rc::Rc::new(std::cell::RefCell::new(None)),
             })
