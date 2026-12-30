@@ -1,6 +1,6 @@
 # 视频播放与预览呈现架构研究
 
-> 状态：Prototype A 已加入 Windows 媒体 worker、D3D11 静态测试帧、COM-marshaled DirectComposition child Visual、独立 UI wrapper Surface、尺寸命令通道和显式重建路径；代码尚未完成 Windows 编译及目标机器运行验证。本文件记录决策边界，不代表视频播放功能已经完成。
+> 状态：Prototype A 的 Windows 媒体 worker、D3D11 静态测试帧、COM-marshaled DirectComposition child Visual、独立 UI wrapper Surface、尺寸命令通道和显式重建路径已通过 Windows CI 的 GPUI Pre/Fast 构建与测试。可选 `ffmpeg-native` 的 FFmpeg 9.1 D3D11VA FFI 编译检查也已通过；目标 Windows 设备运行、真实解码和呈现仍未验证。本文件记录决策边界，不代表视频播放功能已经完成。
 
 ## 结论
 
@@ -201,7 +201,7 @@ Prototype B 应使用有界 in-flight frame slots：每个 slot 持有对应的 
 - FFmpeg AVD3D11VADeviceContext：lock/unlock 回调保护 FFmpeg 对 device_context/video_context 的访问，但不保护解码器状态：https://ffmpeg.org/doxygen/trunk/structAVD3D11VADeviceContext.html
 
 
-**当前 D3D11 同步边界：**MediaGpuDevice 在媒体 worker 内创建 D3D11 Device/Immediate Context/ID3D11Multithread，并以线程亲和标记禁止将 owner 移出 worker。worker 内的静态帧绘制通过 RAII guard 包围 Immediate Context 命令组。FFmpeg D3D11VA 的 lock/unlock callbacks 尚未接入；后续接入 FFmpeg 时仍需让回调与应用命令共享同一个递归 D3D11 临界区。
+**当前 D3D11 同步边界：**MediaGpuDevice 在媒体 worker 内创建 D3D11 Device/Immediate Context/ID3D11Multithread，并以线程亲和标记禁止将 owner 移出 worker。worker 内的静态帧绘制通过 RAII guard 包围 Immediate Context 命令组。`ffmpeg-native` feature 已加入 `FfmpegD3d11Device`：它为 FFmpeg 建立 AVHWDeviceContext、转移 D3D11 Device/Immediate Context 的独立 COM 引用，并把 lock/unlock callbacks 接到同一个 `ID3D11Multithread.Enter/Leave` 临界区。该模块已通过 Windows CI 编译检查，但真实硬件设备初始化、并发锁行为和解码期间的资源生命周期尚未在目标设备上运行验证。
 
 ## Rust FFmpeg 绑定策略
 
@@ -219,12 +219,16 @@ FFmpeg 9.1 于 2026-11-20 发布；`ffmpeg-sys-next 9.1.1` 与该 FFmpeg 9.1 系
 |---|---|---|---|
 | `ffmpeg-sys-next` | 9.1.1 对齐 FFmpeg 9.1；低层 FFI；可直接访问 libav* 与 D3D11VA 结构 | 需要匹配 FFmpeg 开发头文件/库；构建依赖 bindgen/Clang；crate 元数据许可证为 WTFPL；需在 EasyEdit 内封装 unsafe 边界 | **当前首选候选** |
 | `ffmpeg-next` | 高层 Rust API，适合常规 demux/decode 操作 | 上游明确标注 maintenance mode；文档当前仍描述主要兼容到 FFmpeg 8.0，不能仅凭 crate 9.1.0 版本号推断其高层 API 已完整适配 FFmpeg 9.1 | 不作为硬件帧互操作的唯一接口 |
-| `ffmpeg-the-third` | 继续维护高层 wrapper，README 声明支持 FFmpeg 5.1–8.1 | 当前兼容范围未覆盖 FFmpeg 9.1；底层 D3D11VA 仍需 sys 接口 | 可作为后续高层 API 对照，不作为首选 |
+| `ffmpeg-the-third` | 继续维护高层 wrapper，README 声明支持 FFmpeg 5.1–9.0 | 当前兼容范围未覆盖 FFmpeg 9.1；底层 D3D11VA 仍需 sys 接口 | 可作为后续高层 API 对照，不作为首选 |
 | `nxtmpeg` | MIT；低层 FFI；声明支持 D3D11VA、FFmpeg 6/7/8 | 0.1.1；文档覆盖率约 1.76%；目前没有 FFmpeg 9.x 支持证据，成熟度仍需验证 | 暂不采用 |
 
 **暂定工程方向：**优先以 `ffmpeg-sys-next` 作为底层 FFI 候选，在 `easyedit-media` 内建立窄而明确的安全封装；不把 FFmpeg 原始指针传播到 app/UI crate。先锁定一个可复现的 FFmpeg SDK 版本，完成 Windows MSVC 构建、D3D11VA 解码和 AVFrame 生命周期验证，再决定是否需要高层 wrapper 辅助 demux/decoder 状态管理。
 
-此决定尚未转化为 Cargo 依赖。接入前必须确认：
+该决定已转化为可选 Cargo feature：`easyedit-media` 增加 `ffmpeg-native`，依赖固定为 `ffmpeg-sys-next = 9.1.1`，默认不启用；Windows 私有模块 `windows_ffmpeg.rs` 实现最小化 D3D11VA ABI 定义、x64 结构大小/偏移断言和 `FfmpegD3d11Device` 生命周期封装。`MediaWorker` 仅在启用该 feature 时尝试初始化 FFmpeg D3D11VA 设备；初始化不可用时记录诊断并保留预览 worker 的软件回退路径。
+
+Windows CI 使用固定 SHA-256 的 Gyan FFmpeg 9.1 full shared SDK，仅用于编译检查，并先验证其 `-hwaccels` 输出包含 D3D11VA。该 CI SDK 属于 GPL full shared 构建，**不代表最终产品选择 GPL，也不会作为当前应用发行包的一部分**。最终便携发行必须另行确定兼容的 FFmpeg 构建与许可证方案，并将对应运行时 DLL、许可证和第三方声明放入应用 `bin/` / docs。
+
+接入前仍必须确认：
 - FFmpeg 头文件、导入库和运行时 DLL 的版本完全匹配；不能只把某个 ffmpeg.exe 与另一版本的开发库混用。
 - Windows CI 能稳定获得 FFmpeg SDK 和 bindgen 所需 Clang/libclang；构建环境变量只影响构建期，运行时 DLL 仍随 EasyEdit 的 `bin/` 目录分发。
 - FFmpeg 构建配置、LGPL/GPL 选项、外部 codec 依赖及许可证文本进入发布清单。
@@ -283,7 +287,7 @@ GPUI Fast 的 DynamicTexture 能避免每帧重建图集纹理，但 Windows D3D
 
 ## 当前尚未完成
 
-当前仓库已将 D3D11 Device/Immediate Context/Multithread 接口的所有权移入 `easyedit-media::MediaGpuDevice`，并新增专用 `MediaWorker`：worker 在线程内创建媒体 D3D11 Device、DXGI Composition SwapChain 和 media-side DirectComposition Visual；GPUI 线程通过 COM 封送流接收 Visual proxy，另用独立 D3D11 Device 创建 UI wrapper Visual。GPUI 布局变化通过有类型的 Resize 命令交给 worker，DXGI ResizeBuffers/Present 不再由 UI Surface 执行。此处已完成代码接线，但 Windows 目标环境编译、桌面运行、COM marshaling、跨设备 Visual parenting、窗口关闭/重建顺序仍未实测。当前仍只是 GPU 静态测试帧，不含 D3D11VA decoder、视频处理器、音频和完整播放器。下一道门槛是 Windows 编译和真实设备运行验收，再接入 FFmpeg D3D11VA。
+当前仓库已将 D3D11 Device/Immediate Context/Multithread 接口的所有权移入 `easyedit-media::MediaGpuDevice`，并新增专用 `MediaWorker`：worker 在线程内创建媒体 D3D11 Device、DXGI Composition SwapChain 和 media-side DirectComposition Visual；GPUI 线程通过 COM 封送流接收 Visual proxy，另用独立 D3D11 Device 创建 UI wrapper Visual。GPUI 布局变化通过有类型的 Resize 命令交给 worker，DXGI ResizeBuffers/Present 不再由 UI Surface 执行。GPUI Pre/Fast、workspace 和 `ffmpeg-native` 编译检查及自动化测试均已通过 Windows CI；仍未完成目标机器上的桌面运行、COM marshaling、跨设备 Visual parenting、窗口关闭/重建顺序验收。当前画面仍是 GPU 静态测试帧；`FfmpegD3d11Device` 只建立可选硬件设备上下文封装，尚无 demux/decoder、真实 AVFrame、视频处理器、音频和完整播放器。下一道门槛是目标设备运行验证，然后实现 FFmpeg 解码器与有界帧生命周期。
 
 
 ## Windows 媒体 Worker：第一阶段实现
@@ -326,7 +330,7 @@ GPUI Fast 的 DynamicTexture 能避免每帧重建图集纹理，但 Windows D3D
 
 **实现选择：**继续使用 `ffmpeg-sys-next = 9.1.1` 访问通用 FFmpeg API；在 `easyedit-media` 的 Windows 私有模块中，对 FFmpeg 9.1 头文件未被该 crate 暴露的 D3D11VA 结构做最小化、版本锁定的 `#[repr(C)]` Rust FFI 定义。该模块只允许在固定 FFmpeg 9.1 SDK 下构建，并加入结构大小/字段偏移验证；不引入 C++ bridge，也不把原始 FFmpeg 指针暴露到 app/UI crate。若后续升级 FFmpeg 主/次版本，必须重新审计结构布局与绑定生成范围。
 
-这项审计不代表已完成解码接入；Cargo 依赖、FFmpeg SDK 配置、D3D11VA device init、真实帧读取和视频处理器输出仍待实现。
+这项审计已落实为可选 Cargo 依赖、固定 SDK 的 Windows CI 配置和 `FfmpegD3d11Device` 设备上下文封装；CI 已通过该 feature 的编译检查。真实 D3D11VA device init 尚未在目标显卡执行，demux/decoder、AVFrame texture/slice 读取、GPU 完成同步和视频处理器输出仍待实现。
 
 审计来源：
 - FFmpeg 9.1 D3D11VA header： https://github.com/FFmpeg/FFmpeg/blob/release/9.1/libavutil/hwcontext_d3d11va.h
