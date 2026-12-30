@@ -219,6 +219,9 @@ impl<'a> FfmpegVideoDecoder<'a> {
                 parameters_result,
             ));
         }
+        unsafe {
+            (*codec.0).pkt_timebase = (*stream).time_base;
+        }
 
         if let Some(device) = hardware_device {
             ensure!(
@@ -347,6 +350,7 @@ impl<'a> FfmpegVideoDecoder<'a> {
                     break;
                 }
                 if read_result < 0 {
+                    unsafe { av_packet_unref(self.packet.0) };
                     return Err(ffmpeg_error("reading compressed media packet", read_result));
                 }
 

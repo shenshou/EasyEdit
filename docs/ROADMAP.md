@@ -27,7 +27,8 @@
 - [ ] Prototype A：验证 GPUI Fast ExternalGpu + Windows DirectComposition 外部 GPU 表面（Windows CI 的 GPUI Pre/Fast 编译与测试已通过；仍待目标 Windows 设备运行、跨设备 Visual/COM 生命周期与窗口关闭验收）
 - [x] 锁定 FFmpeg 9.1 / `ffmpeg-sys-next` 9.1.1 为首选组合；`ffmpeg-native` 可选 feature、固定 FFMPEG_DIR SDK、bindgen/Clang 构建检查已加入 Windows CI 并通过。CI 使用 GPL full shared SDK 仅作编译验证，不代表最终发行许可证选择
 - [x] Prototype B 基础设施：增加 FFmpeg 9.1 D3D11VA 私有 `#[repr(C)]` ABI、x64 布局断言、`FfmpegD3d11Device`，将现有 D3D11 Device/Immediate Context 的独立 COM 引用交给 FFmpeg，并用共享 `ID3D11Multithread` lock/unlock 回调；Windows CI 编译检查通过（真实硬件运行未验证）
-- [ ] Prototype B 解码器：按 FFmpeg 9.1 自定义 D3D11VA Device 流程接入 demux/decode，验证 AVFrame texture/array-slice 引用及 GPU 完成同步
+- [x] Prototype B demux/decode 第一版：本地文件输入、视频流/decoder 选择、软件/硬件配置、Packet/Frame send-receive 与 EOF drain；CI 生成 MPEG-4 样本并通过软件解码测试
+- [ ] Prototype B 硬件验证：在真实 Windows GPU 上验证 D3D11VA NV12 解码、AVFrame texture/array-slice 引用及 GPU 完成同步
 - [ ] FFmpeg 解码线程与有界帧队列
 - [ ] 时间戳驱动播放、Seek 和音视频同步
 - [ ] 暂停、逐帧、快速拖动播放头和资源释放

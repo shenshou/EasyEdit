@@ -1,6 +1,6 @@
 # 视频播放与预览呈现架构研究
 
-> 状态：Prototype A 的 Windows 媒体 worker、D3D11 静态测试帧、COM-marshaled DirectComposition child Visual、独立 UI wrapper Surface、尺寸命令通道和显式重建路径已通过 Windows CI 的 GPUI Pre/Fast 构建与测试。可选 `ffmpeg-native` 的 FFmpeg 9.1 D3D11VA FFI 编译检查也已通过；目标 Windows 设备运行、真实解码和呈现仍未验证。本文件记录决策边界，不代表视频播放功能已经完成。
+> 状态：Prototype A 的 Windows 媒体 worker、D3D11 静态测试帧、COM-marshaled DirectComposition child Visual、独立 UI wrapper Surface、尺寸命令通道和显式重建路径已通过 Windows CI 的 GPUI Pre/Fast 构建与测试。可选 `ffmpeg-native` 的 FFmpeg 9.1 D3D11VA FFI 编译检查及 CI 软件 demux/decode 样本测试也已通过；目标 Windows 设备上的真实 D3D11VA 解码和呈现仍未验证。本文件记录决策边界，不代表视频播放功能已经完成。
 
 ## 结论
 
@@ -224,7 +224,7 @@ FFmpeg 9.1 于 2026-11-20 发布；`ffmpeg-sys-next 9.1.1` 与该 FFmpeg 9.1 系
 
 **暂定工程方向：**优先以 `ffmpeg-sys-next` 作为底层 FFI 候选，在 `easyedit-media` 内建立窄而明确的安全封装；不把 FFmpeg 原始指针传播到 app/UI crate。先锁定一个可复现的 FFmpeg SDK 版本，完成 Windows MSVC 构建、D3D11VA 解码和 AVFrame 生命周期验证，再决定是否需要高层 wrapper 辅助 demux/decoder 状态管理。
 
-该决定已转化为可选 Cargo feature：`easyedit-media` 增加 `ffmpeg-native`，依赖固定为 `ffmpeg-sys-next = 9.1.1`，默认不启用；Windows 私有模块 `windows_ffmpeg.rs` 实现最小化 D3D11VA ABI 定义、x64 结构大小/偏移断言和 `FfmpegD3d11Device` 生命周期封装。`MediaWorker` 仅在启用该 feature 时尝试初始化 FFmpeg D3D11VA 设备；初始化不可用时记录诊断并保留预览 worker 的软件回退路径。
+该决定已转化为可选 Cargo feature：`easyedit-media` 增加 `ffmpeg-native`，依赖固定为 `ffmpeg-sys-next = 9.1.1`，默认不启用；Windows 私有模块 `windows_ffmpeg.rs` 实现最小化 D3D11VA ABI 定义、x64 结构大小/偏移断言和 `FfmpegD3d11Device` 生命周期封装。`windows_decoder.rs` 已实现本地文件 demux、视频流选择、软件/硬件解码配置、Packet/Frame send-receive 与 EOF drain；硬件路径从 AVFrame 提取 D3D11 texture/array slice，并以克隆 AVFrame 保持底层纹理引用。Windows CI 的 `ffmpeg-native` 编译检查通过；新增的软件解码测试使用 CI 生成的本地 MPEG-4 样本验证 demux/decode。`MediaWorker` 仅在启用该 feature 时尝试初始化 FFmpeg D3D11VA 设备；初始化不可用时记录诊断并保留预览 worker 的软件回退路径。
 
 Windows CI 使用固定 SHA-256 的 Gyan FFmpeg 9.1 full shared SDK，仅用于编译检查，并先验证其 `-hwaccels` 输出包含 D3D11VA。该 CI SDK 属于 GPL full shared 构建，**不代表最终产品选择 GPL，也不会作为当前应用发行包的一部分**。最终便携发行必须另行确定兼容的 FFmpeg 构建与许可证方案，并将对应运行时 DLL、许可证和第三方声明放入应用 `bin/` / docs。
 
@@ -272,7 +272,9 @@ GPUI Fast 的 DynamicTexture 能避免每帧重建图集纹理，但 Windows D3D
 ### Prototype B：FFmpeg D3D11VA 接入
 - 固定 FFmpeg 9.1 SDK 与 `ffmpeg-sys-next = 9.1.1`；Windows MSVC 构建通过固定的 `FFMPEG_DIR` SDK 路径完成，不在普通开发构建中隐式下载或编译 FFmpeg。
 - 将应用的媒体 D3D11 Device 以独立 COM 引用交给 FFmpeg；自建设备必须启用 Video Support 与 D3D11 multithread protection。
-- 创建 `AVHWDeviceContext` / `AVHWFramesContext`，验证 D3D11VA NV12 解码与帧引用保持。
+- [x] 创建 `AVHWDeviceContext` 的 Rust 互操作封装；实现视频流/decoder 选择、D3D11VA hardware config 检查、`hw_device_ctx` 引用和 `get_format` 选择；Windows CI 编译通过。
+- [x] 实现软件 demux/decode 与 Packet/Frame send-receive/EOF drain；CI 生成 MPEG-4 样本并通过软件解码测试。
+- [ ] 在真实 Windows GPU 上验证 D3D11VA NV12 解码、AVFrame texture/array-slice 引用和硬件设备回退。
 - 只从普通解码帧的 `AVFrame.data[0]` / `data[1]` 读取 texture 与 array slice；不能假定 `AVFrame.buf[0]->data` 一定是 `AVD3D11FrameDescriptor`，该 descriptor 主要用于自定义 frame pool。
 - 将 D3D11VA 帧交给 D3D11 Video Processor 或 shader；输出到 composition swap chain。
 - 记录是否发生 CPU readback、GPU copy、Present 等待和帧队列积压。
@@ -287,7 +289,7 @@ GPUI Fast 的 DynamicTexture 能避免每帧重建图集纹理，但 Windows D3D
 
 ## 当前尚未完成
 
-当前仓库已将 D3D11 Device/Immediate Context/Multithread 接口的所有权移入 `easyedit-media::MediaGpuDevice`，并新增专用 `MediaWorker`：worker 在线程内创建媒体 D3D11 Device、DXGI Composition SwapChain 和 media-side DirectComposition Visual；GPUI 线程通过 COM 封送流接收 Visual proxy，另用独立 D3D11 Device 创建 UI wrapper Visual。GPUI 布局变化通过有类型的 Resize 命令交给 worker，DXGI ResizeBuffers/Present 不再由 UI Surface 执行。GPUI Pre/Fast、workspace 和 `ffmpeg-native` 编译检查及自动化测试均已通过 Windows CI；仍未完成目标机器上的桌面运行、COM marshaling、跨设备 Visual parenting、窗口关闭/重建顺序验收。当前画面仍是 GPU 静态测试帧；`FfmpegD3d11Device` 只建立可选硬件设备上下文封装，尚无 demux/decoder、真实 AVFrame、视频处理器、音频和完整播放器。下一道门槛是目标设备运行验证，然后实现 FFmpeg 解码器与有界帧生命周期。
+当前仓库已将 D3D11 Device/Immediate Context/Multithread 接口的所有权移入 `easyedit-media::MediaGpuDevice`，并新增专用 `MediaWorker`：worker 在线程内创建媒体 D3D11 Device、DXGI Composition SwapChain 和 media-side DirectComposition Visual；GPUI 线程通过 COM 封送流接收 Visual proxy，另用独立 D3D11 Device 创建 UI wrapper Visual。GPUI 布局变化通过有类型的 Resize 命令交给 worker，DXGI ResizeBuffers/Present 不再由 UI Surface 执行。GPUI Pre/Fast、workspace 和 `ffmpeg-native` 编译检查及自动化测试均已通过 Windows CI；仍未完成目标机器上的桌面运行、COM marshaling、跨设备 Visual parenting、窗口关闭/重建顺序验收。当前画面仍是 GPU 静态测试帧；媒体私有模块已有 demux/decoder API 和软件解码 CI 测试，硬件解码配置与 D3D11 帧元数据提取代码也已编译，但它们尚未接入 MediaWorker 的播放命令、帧队列和视频处理器。仍无真实 D3D11VA 设备运行验证、视频画面输出、音频和完整播放器。下一道门槛是目标设备运行验证，然后实现 FFmpeg 解码器与有界帧生命周期。
 
 
 ## Windows 媒体 Worker：第一阶段实现
@@ -330,7 +332,7 @@ GPUI Fast 的 DynamicTexture 能避免每帧重建图集纹理，但 Windows D3D
 
 **实现选择：**继续使用 `ffmpeg-sys-next = 9.1.1` 访问通用 FFmpeg API；在 `easyedit-media` 的 Windows 私有模块中，对 FFmpeg 9.1 头文件未被该 crate 暴露的 D3D11VA 结构做最小化、版本锁定的 `#[repr(C)]` Rust FFI 定义。该模块只允许在固定 FFmpeg 9.1 SDK 下构建，并加入结构大小/字段偏移验证；不引入 C++ bridge，也不把原始 FFmpeg 指针暴露到 app/UI crate。若后续升级 FFmpeg 主/次版本，必须重新审计结构布局与绑定生成范围。
 
-这项审计已落实为可选 Cargo 依赖、固定 SDK 的 Windows CI 配置和 `FfmpegD3d11Device` 设备上下文封装；CI 已通过该 feature 的编译检查。真实 D3D11VA device init 尚未在目标显卡执行，demux/decoder、AVFrame texture/slice 读取、GPU 完成同步和视频处理器输出仍待实现。
+这项审计已落实为可选 Cargo 依赖、固定 SDK 的 Windows CI 配置、`FfmpegD3d11Device` 设备上下文封装和 `FfmpegVideoDecoder` demux/decode 模块；CI 已通过该 feature 编译检查和软件解码样本测试。真实 D3D11VA device init、硬件解码输出帧、AVFrame texture/slice 的 GPU 消费与完成同步、视频处理器输出仍待目标设备验证和实现。
 
 审计来源：
 - FFmpeg 9.1 D3D11VA header： https://github.com/FFmpeg/FFmpeg/blob/release/9.1/libavutil/hwcontext_d3d11va.h
