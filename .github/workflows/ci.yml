@@ -30,12 +30,12 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      - name: Install pinned FFmpeg 9.1 SDK
+      - name: Install pinned FFmpeg 9.1 SDK (CI-only GPL shared build)
         shell: pwsh
         run: |
-          $archive = Join-Path $env:RUNNER_TEMP "ffmpeg-9.1_x64-windows-shared-lgpl-261201.zip"
-          $url = "https://github.com/System233/ffmpeg-msvc-prebuilt/releases/download/ffmpeg-9.1-261201/ffmpeg-9.1_x64-windows-shared-lgpl-261201.zip"
-          $expected = "903710d3498e9058e4d9d1f7faf46d4a9ac053233e103fe0f8545c9654504a88"
+          $archive = Join-Path $env:RUNNER_TEMP "ffmpeg-9.1-full_build-shared.zip"
+          $url = "https://github.com/System233/ffmpeg-msvc-prebuilt/releases/download/ffmpeg-9.1-261201/ffmpeg-9.1-full_build-shared.zip"
+          $expected = "d010a19b78d5eae62dca8d4c7f195acd56dae8ed6fb85f72821edd9437da2898"
           Invoke-WebRequest -Uri $url -OutFile $archive
           $actual = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($actual -ne $expected) { throw "FFmpeg SDK SHA-256 mismatch: $actual" }
