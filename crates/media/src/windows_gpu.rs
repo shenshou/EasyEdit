@@ -101,6 +101,10 @@ impl MediaGpuDevice {
         &self.multithread
     }
 
+    pub(crate) fn immediate_context(&self) -> &ID3D11DeviceContext {
+        &self.immediate_context
+    }
+
     /// Runs a command group under the device's recursive D3D11 critical section.
     pub fn with_immediate_context<T>(
         &self,

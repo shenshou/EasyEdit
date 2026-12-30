@@ -11,9 +11,15 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 anyhow.workspace = true
+
+[features]
+default = []
+ffmpeg-native = ["dep:ffmpeg-sys-next"]
+
 uuid.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
+ffmpeg-sys-next = { version = "=9.1.1", default-features = false, features = ["avcodec", "avformat"], optional = true }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",

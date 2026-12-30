@@ -30,6 +30,33 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      - name: Install pinned FFmpeg 9.1 SDK
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP "ffmpeg-9.1_x64-windows-shared-lgpl-261201.zip"
+          $url = "https://github.com/System233/ffmpeg-msvc-prebuilt/releases/download/ffmpeg-9.1-261201/ffmpeg-9.1_x64-windows-shared-lgpl-261201.zip"
+          $expected = "903710d3498e9058e4d9d1f7faf46d4a9ac053233e103fe0f8545c9654504a88"
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          $actual = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "FFmpeg SDK SHA-256 mismatch: $actual" }
+          $destination = Join-Path $env:RUNNER_TEMP "ffmpeg-sdk"
+          New-Item -ItemType Directory -Force -Path $destination | Out-Null
+          Expand-Archive -Path $archive -DestinationPath $destination -Force
+          $sdk = Get-ChildItem -Path $destination -Directory -Recurse | Where-Object {
+            (Test-Path (Join-Path $_.FullName "include/libavcodec/avcodec.h")) -and
+            ((Test-Path (Join-Path $_.FullName "lib/avcodec.lib")) -or
+             (Test-Path (Join-Path $_.FullName "lib/x64/avcodec.lib")))
+          } | Select-Object -First 1
+          if (-not $sdk) { throw "Could not locate FFmpeg headers and MSVC import libraries in the SDK archive" }
+          "FFMPEG_DIR=$($sdk.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $llvmBin = Join-Path $env:ProgramFiles "LLVM/bin"
+          if (-not (Test-Path (Join-Path $llvmBin "libclang.dll"))) {
+            choco install llvm --yes --no-progress
+          }
+          if (-not (Test-Path (Join-Path $llvmBin "libclang.dll"))) { throw "LLVM libclang.dll was not found" }
+          "LIBCLANG_PATH=$llvmBin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $llvmBin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
 
@@ -47,6 +74,9 @@ jobs:
 
       - name: Check GPUI Fast backend
         run: cargo check -p easyedit-app --no-default-features --features gpui-fast
+
+      - name: Check FFmpeg D3D11VA bindings
+        run: cargo check -p easyedit-media --features ffmpeg-native
 
       - name: Run tests
         run: cargo test --workspace
