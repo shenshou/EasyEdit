@@ -13,13 +13,10 @@ use std::{
 
 use anyhow::{Result, bail, ensure};
 use ffmpeg_sys_next::{
-    AVBufferRef, AVHWDeviceContext, AVHWDeviceType, av_buffer_unref,
-    av_hwdevice_ctx_alloc, av_hwdevice_ctx_init,
+    AVBufferRef, AVHWDeviceContext, AVHWDeviceType, av_buffer_unref, av_hwdevice_ctx_alloc,
+    av_hwdevice_ctx_init,
 };
-use windows::{
-    Win32::Graphics::Direct3D11::ID3D11Multithread,
-    core::Interface,
-};
+use windows::{Win32::Graphics::Direct3D11::ID3D11Multithread, core::Interface};
 
 use crate::MediaGpuDevice;
 
@@ -75,9 +72,7 @@ impl FfmpegD3d11Device {
     /// Wraps the media worker's existing D3D11 device; FFmpeg does not create
     /// a second adapter/device. The worker must outlive this owner.
     pub(crate) fn new(gpu: &MediaGpuDevice) -> Result<Self> {
-        let reference = unsafe {
-            av_hwdevice_ctx_alloc(AVHWDeviceType::AV_HWDEVICE_TYPE_D3D11VA)
-        };
+        let reference = unsafe { av_hwdevice_ctx_alloc(AVHWDeviceType::AV_HWDEVICE_TYPE_D3D11VA) };
         if reference.is_null() {
             bail!("FFmpeg could not allocate a D3D11VA hardware-device context");
         }
@@ -88,16 +83,12 @@ impl FfmpegD3d11Device {
             _thread_affinity: PhantomData,
         };
 
-        let device_context = unsafe {
-            (*owner.reference).data.cast::<AVHWDeviceContext>()
-        };
+        let device_context = unsafe { (*owner.reference).data.cast::<AVHWDeviceContext>() };
         ensure!(
             !device_context.is_null(),
             "FFmpeg allocated an empty hardware-device reference"
         );
-        let d3d11_context = unsafe {
-            (*device_context).hwctx.cast::<AVD3D11VADeviceContext>()
-        };
+        let d3d11_context = unsafe { (*device_context).hwctx.cast::<AVD3D11VADeviceContext>() };
         ensure!(
             !d3d11_context.is_null(),
             "FFmpeg did not allocate its D3D11VA device context"
