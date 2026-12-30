@@ -45,5 +45,8 @@ jobs:
       - name: Check workspace
         run: cargo check --workspace --all-targets
 
+      - name: Check GPUI Fast backend
+        run: cargo check -p easyedit-app --no-default-features --features gpui-fast
+
       - name: Run tests
         run: cargo test --workspace

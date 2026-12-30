@@ -58,7 +58,10 @@ unsafe impl Send for MarshaledVisual {}
 impl MarshaledVisual {
     /// Must be called on the receiving COM-initialized thread (the GPUI STA).
     pub fn unmarshal(self) -> Result<IDCompositionVisual> {
-        unsafe { CoGetInterfaceAndReleaseStream(self.0) }
+        // CoGetInterfaceAndReleaseStream consumes/releases the native stream.
+        // Prevent the Rust IStream wrapper from releasing the same reference again.
+        let stream = std::mem::ManuallyDrop::new(self);
+        unsafe { CoGetInterfaceAndReleaseStream(&stream.0) }
             .context("unmarshalling the media DirectComposition visual")
     }
 }
@@ -397,14 +400,19 @@ fn resize_worker_surface(
 
 fn render_test_frame(gpu: &MediaGpuDevice, swap_chain: &IDXGISwapChain1) -> Result<()> {
     let back_buffer: ID3D11Texture2D = unsafe { swap_chain.GetBuffer(0)? };
+    let mut render_target = None;
+    unsafe {
+        gpu.device()
+            .CreateRenderTargetView(&back_buffer, None, Some(&mut render_target))?;
+    }
     let render_target: ID3D11RenderTargetView =
-        unsafe { gpu.device().CreateRenderTargetView(&back_buffer, None)? };
+        render_target.context("D3D11 render target view was not created")?;
     gpu.with_immediate_context(|context| unsafe {
         context.ClearRenderTargetView(&render_target, &[0.08, 0.28, 0.62, 1.0]);
         context.Flush();
     });
     unsafe {
-        swap_chain.Present(0, DXGI_PRESENT(0))?;
+        swap_chain.Present(0, DXGI_PRESENT(0)).ok()?;
     }
     Ok(())
 }

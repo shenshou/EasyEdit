@@ -22,11 +22,11 @@ use windows::{
     core::Interface,
 };
 
-/// Owns the D3D11 device shared by media decoding and GPU presentation.
+/// Owns the D3D11 device shared by media decoding and GPU presentation on the media worker thread.
 ///
-/// The Rc phantom state intentionally prevents moving this prototype owner across
-/// threads. D3D11 immediate-context and DXGI presentation calls must be serialized;
-/// Present/ResizeBuffers should remain on the same thread as immediate-context use.
+/// The Rc phantom state intentionally prevents moving this owner across threads.
+/// D3D11 immediate-context and DXGI presentation calls remain on the media worker;
+/// the multithread guard serializes any future FFmpeg D3D11VA context callbacks.
 /// A dedicated media/render worker will own this object in a later playback stage.
 pub struct MediaGpuDevice {
     device: ID3D11Device,
