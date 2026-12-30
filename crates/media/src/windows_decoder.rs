@@ -206,7 +206,7 @@ impl<'a> FfmpegVideoDecoder<'a> {
             "FFmpeg returned null video codec parameters"
         );
 
-        let mut codec = CodecContext(unsafe { avcodec_alloc_context3(decoder) });
+        let codec = CodecContext(unsafe { avcodec_alloc_context3(decoder) });
         ensure!(
             !codec.0.is_null(),
             "allocating FFmpeg decoder context failed"
@@ -370,7 +370,7 @@ fn codec_supports_d3d11(codec: *const AVCodec) -> bool {
         }
         let config = unsafe { &*config };
         if config.device_type == AVHWDeviceType::AV_HWDEVICE_TYPE_D3D11VA
-            && (config.methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX) != 0
+            && (config.methods & (AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX as i32)) != 0
             && config.pix_fmt == AVPixelFormat::AV_PIX_FMT_D3D11
         {
             return true;

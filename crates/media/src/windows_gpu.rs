@@ -101,6 +101,7 @@ impl MediaGpuDevice {
         &self.multithread
     }
 
+    #[cfg(feature = "ffmpeg-native")]
     pub(crate) fn immediate_context(&self) -> &ID3D11DeviceContext {
         &self.immediate_context
     }
