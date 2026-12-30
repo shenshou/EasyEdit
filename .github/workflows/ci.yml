@@ -56,7 +56,9 @@ jobs:
           $ffmpeg = Join-Path $sdk.FullName "bin/ffmpeg.exe"
           if (-not (Test-Path $ffmpeg)) { throw "FFmpeg CLI was not found in the shared SDK archive" }
           $hwaccels = & $ffmpeg -hide_banner -hwaccels 2>&1
-          if ($LASTEXITCODE -ne 0 -or ($hwaccels -notmatch "d3d11va")) {
+          $hwaccelsText = $hwaccels -join [Environment]::NewLine
+          Write-Host $hwaccelsText
+          if ($LASTEXITCODE -ne 0 -or $hwaccelsText -notmatch "(?i)d3d11va") {
             throw "The pinned FFmpeg SDK does not expose the D3D11VA hardware acceleration backend"
           }
           "FFMPEG_DIR=$($sdk.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
