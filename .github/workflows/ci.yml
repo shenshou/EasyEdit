@@ -91,11 +91,8 @@ jobs:
       - name: Check workspace
         run: cargo check --workspace --all-targets
 
-      - name: Check GPUI Fast backend
-        run: cargo check -p easyedit-app --no-default-features --features gpui-fast
-
-      - name: Check FFmpeg D3D11VA bindings
-        run: cargo check -p easyedit-media --features ffmpeg-native
+      - name: Check GPUI Fast with FFmpeg
+        run: cargo check -p easyedit-app --no-default-features --features "gpui-fast,ffmpeg-native"
 
       - name: Test FFmpeg software demux and decode
         run: cargo test -p easyedit-media --features ffmpeg-native

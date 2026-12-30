@@ -224,7 +224,7 @@ FFmpeg 9.1 于 2026-11-20 发布；`ffmpeg-sys-next 9.1.1` 与该 FFmpeg 9.1 系
 
 **暂定工程方向：**优先以 `ffmpeg-sys-next` 作为底层 FFI 候选，在 `easyedit-media` 内建立窄而明确的安全封装；不把 FFmpeg 原始指针传播到 app/UI crate。先锁定一个可复现的 FFmpeg SDK 版本，完成 Windows MSVC 构建、D3D11VA 解码和 AVFrame 生命周期验证，再决定是否需要高层 wrapper 辅助 demux/decoder 状态管理。
 
-该决定已转化为可选 Cargo feature：`easyedit-media` 增加 `ffmpeg-native`，依赖固定为 `ffmpeg-sys-next = 9.1.1`，默认不启用；Windows 私有模块 `windows_ffmpeg.rs` 实现最小化 D3D11VA ABI 定义、x64 结构大小/偏移断言和 `FfmpegD3d11Device` 生命周期封装。`windows_decoder.rs` 已实现本地文件 demux、视频流选择、软件/硬件解码配置、Packet/Frame send-receive 与 EOF drain；硬件路径从 AVFrame 提取 D3D11 texture/array slice，并以克隆 AVFrame 保持底层纹理引用。Windows CI 的 `ffmpeg-native` 编译检查通过；新增的软件解码测试使用 CI 生成的本地 MPEG-4 样本验证 demux/decode。`MediaWorker` 仅在启用该 feature 时尝试初始化 FFmpeg D3D11VA 设备；初始化不可用时记录诊断并保留预览 worker 的软件回退路径。
+该决定已转化为可选 Cargo feature：`easyedit-media` 增加 `ffmpeg-native`，依赖固定为 `ffmpeg-sys-next = 9.1.1`，默认不启用；app crate 通过同名 feature 显式向 media crate 传递该能力；Windows 私有模块 `windows_ffmpeg.rs` 实现最小化 D3D11VA ABI 定义、x64 结构大小/偏移断言和 `FfmpegD3d11Device` 生命周期封装。`windows_decoder.rs` 已实现本地文件 demux、视频流选择、软件/硬件解码配置、Packet/Frame send-receive 与 EOF drain；硬件路径从 AVFrame 提取 D3D11 texture/array slice，并以克隆 AVFrame 保持底层纹理引用。Windows CI 使用 GPUI Fast + `ffmpeg-native` 组合检查 app/media 整体编译；软件解码测试使用 CI 生成的本地 MPEG-4 样本验证 demux/decode。`MediaWorker` 仅在启用该 feature 时尝试初始化 FFmpeg D3D11VA 设备；初始化不可用时记录诊断并保留预览 worker 的软件回退路径。
 
 Windows CI 使用固定 SHA-256 的 Gyan FFmpeg 9.1 full shared SDK，仅用于编译检查，并先验证其 `-hwaccels` 输出包含 D3D11VA。该 CI SDK 属于 GPL full shared 构建，**不代表最终产品选择 GPL，也不会作为当前应用发行包的一部分**。最终便携发行必须另行确定兼容的 FFmpeg 构建与许可证方案，并将对应运行时 DLL、许可证和第三方声明放入应用 `bin/` / docs。
 

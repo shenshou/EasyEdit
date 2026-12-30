@@ -13,6 +13,7 @@ path = "src/main.rs"
 default = ["gpui-pre"]
 gpui-pre = ["gpui-kit/gpui-pre"]
 gpui-fast = ["gpui-kit/gpui-fast"]
+ffmpeg-native = ["easyedit-media/ffmpeg-native"]
 
 [dependencies]
 gpui-kit = { version = "=1.1.0", default-features = false, features = ["component", "assets", "x11", "web-threads"] }
