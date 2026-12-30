@@ -11,6 +11,9 @@ mod windows_worker;
 #[cfg(all(target_os = "windows", feature = "ffmpeg-native"))]
 mod windows_ffmpeg;
 
+#[cfg(all(target_os = "windows", feature = "ffmpeg-native"))]
+mod windows_decoder;
+
 #[cfg(target_os = "windows")]
 pub use windows_gpu::{D3D11ContextGuard, MediaGpuDevice};
 
