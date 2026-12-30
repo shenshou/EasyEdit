@@ -341,3 +341,30 @@ GPUI Fast 的 DynamicTexture 能避免每帧重建图集纹理，但 Windows D3D
 - `ffmpeg-sys-next` binding generator source： https://github.com/zmwangx/rust-ffmpeg-sys/blob/master/build.rs
 - `nxtmpeg 0.1.1` supported FFmpeg versions/features： https://docs.rs/crate/nxtmpeg/0.1.1
 - `ffmpeg-the-third` supported versions/source： https://github.com/shssoichiro/ffmpeg-the-third
+
+
+## D3D11 Video Processor 与解码帧生命周期
+
+Prototype B 的硬件帧不能只把 `AVFrame.data[0]` 转成 `ID3D11Texture2D` 后立即释放 AVFrame。FFmpeg 的 D3D11VA frame pool 通过 AVFrame/AVBufferRef 管理解码纹理引用；释放最后一个引用后，该解码 surface 可能重新进入解码器的 surface pool。GPU 上尚未完成的 Video Processor 命令若仍在读取该 surface，就会形成复用竞争。
+
+首个硬件呈现路径采用以下资源链：
+
+1. 从 `AVFrame.data[0]` 取得 D3D11 texture，从 `AVFrame.data[1]` 取得 texture array slice。每个输入帧保留独立的克隆 AVFrame。
+2. 使用媒体设备的 `ID3D11VideoDevice::CreateVideoProcessorInputView` 创建输入视图；输入描述指定 `D3D11_VPIV_DIMENSION_TEXTURE2D` 与对应 ArraySlice。
+3. 使用输入/输出尺寸、帧率和 progressive/interlaced 属性创建 `D3D11_VIDEO_PROCESSOR_CONTENT_DESC`、Video Processor Enumerator 与 Processor。首版先支持 progressive SDR NV12，随后扩展 P010/HDR 与隔行素材。
+4. 从 Composition SwapChain back buffer 创建并缓存 `ID3D11VideoProcessorOutputView`。每帧设置 source/destination rect，调用 `ID3D11VideoContext::VideoProcessorBlt` 将输入帧转换/缩放到 BGRA 输出缓冲区，再 Present。
+5. 在每次 VideoProcessorBlt 后，于同一 Immediate Context 上 End 一个 `D3D11_QUERY_EVENT`。将 `(AVFrame clone, event query)` 放入有界 in-flight 队列；只有 `GetData` 返回 `S_OK` 且事件结果为 TRUE，才释放该 AVFrame。返回 `S_FALSE` 时继续保留引用，不能提前归还解码 surface。
+6. 以小容量上限约束 in-flight 队列。队列满时应优先等待/回收最早已完成的 GPU 工作，并按播放代次丢弃过期的待呈现帧；不能通过无限保留 AVFrame 来掩盖 GPU 消费速度不足。
+7. ResizeBuffers 前先停止向旧 back buffer 提交 VP 工作，并释放引用旧 back buffer 的 output view；完成 ResizeBuffers 后重新获取 back buffer 并创建新的 output view。输入 AVFrame 的生命周期与 swapchain output view 生命周期分别管理。
+
+`D3D11_QUERY_EVENT` 用于确认 GPU 是否已完成此前提交的命令；`GetData` 返回 `S_FALSE` 表示数据尚未就绪。轮询必须非阻塞并与 worker 命令处理协作，不能在 UI 线程忙等 GPU。正常关闭时停止解码/提交，等待有限数量的 in-flight 工作完成后释放帧引用和查询对象；设备丢失时进入设备域整体销毁与重建流程。
+
+这条路径不会把 FFmpeg 解码帧读回 CPU。Video Processor 完成 NV12/P010 到输出格式的 GPU 处理；Present 使用同一媒体 D3D11/DXGI 设备域。它仍需在目标 Windows GPU 上验证驱动格式支持、视频处理器能力、设备移除行为和实际吞吐，不能仅凭 API 可用就宣称零拷贝或硬件播放已完成。
+
+参考：
+- Microsoft `CreateVideoProcessorInputView`：https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-id3d11videodevice-createvideoprocessorinputview
+- Microsoft `VideoProcessorBlt`：https://learn.microsoft.com/en-us/windows/desktop/api/d3d11/nf-d3d11-id3d11videocontext-videoprocessorblt
+- Microsoft `D3D11_VIDEO_PROCESSOR_CONTENT_DESC`：https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ns-d3d11-d3d11_video_processor_content_desc
+- Microsoft `D3D11_QUERY_EVENT`：https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ne-d3d11-d3d11_query
+- Microsoft `ID3D11DeviceContext::GetData`：https://learn.microsoft.com/en-us/windows/desktop/api/D3D11/nf-d3d11-id3d11devicecontext-getdata
+- FFmpeg `AVD3D11FrameDescriptor` ownership/texture fields：https://ffmpeg.org/doxygen/trunk/structAVD3D11FrameDescriptor.html
