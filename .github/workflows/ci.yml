@@ -97,5 +97,8 @@ jobs:
       - name: Check FFmpeg D3D11VA bindings
         run: cargo check -p easyedit-media --features ffmpeg-native
 
+      - name: Test FFmpeg software demux and decode
+        run: cargo test -p easyedit-media --features ffmpeg-native
+
       - name: Run tests
         run: cargo test --workspace
