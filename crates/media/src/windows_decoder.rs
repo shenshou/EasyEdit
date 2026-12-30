@@ -15,14 +15,14 @@ use std::{
 
 use anyhow::{Context as _, Result, anyhow, ensure};
 use ffmpeg_sys_next::{
-    AVCodec, AVCodecContext, AVCodecHWConfig, AVCodecParameters, AVDictionary, AVFormatContext,
-    AVFrame, AVHWDeviceType, AVMediaType, AVPacket, AVPixelFormat, AVRational, AVERROR_EOF,
-    AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX, av_buffer_ref, avcodec_alloc_context3,
-    avcodec_free_context, avcodec_get_hw_config, avcodec_open2, avcodec_parameters_to_context,
-    avcodec_receive_frame, avcodec_send_packet, av_dict_free, av_dict_set, av_find_best_stream,
-    av_frame_alloc, av_frame_clone, av_frame_free, av_frame_unref, av_packet_alloc,
-    av_packet_free, av_packet_unref, av_read_frame, av_strerror, avformat_close_input,
-    avformat_find_stream_info, avformat_open_input,
+    AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX, AVCodec, AVCodecContext, AVCodecHWConfig,
+    AVCodecParameters, AVDictionary, AVERROR_EOF, AVFormatContext, AVFrame, AVHWDeviceType,
+    AVMediaType, AVPacket, AVPixelFormat, AVRational, av_buffer_ref, av_dict_free, av_dict_set,
+    av_find_best_stream, av_frame_alloc, av_frame_clone, av_frame_free, av_frame_unref,
+    av_packet_alloc, av_packet_free, av_packet_unref, av_read_frame, av_strerror,
+    avcodec_alloc_context3, avcodec_free_context, avcodec_get_hw_config, avcodec_open2,
+    avcodec_parameters_to_context, avcodec_receive_frame, avcodec_send_packet,
+    avformat_close_input, avformat_find_stream_info, avformat_open_input,
 };
 
 use crate::windows_ffmpeg::FfmpegD3d11Device;
@@ -139,7 +139,11 @@ impl<'a> FfmpegVideoDecoder<'a> {
         path: &Path,
         hardware_device: Option<&'a FfmpegD3d11Device>,
     ) -> Result<Self> {
-        ensure!(path.is_file(), "media path is not a local file: {}", path.display());
+        ensure!(
+            path.is_file(),
+            "media path is not a local file: {}",
+            path.display()
+        );
         let path = path_to_cstring(path)?;
         let mut format = FormatContext(ptr::null_mut());
 
@@ -154,12 +158,14 @@ impl<'a> FfmpegVideoDecoder<'a> {
         };
         if option_result < 0 {
             unsafe { av_dict_free(&mut options) };
-            return Err(ffmpeg_error("setting local protocol whitelist", option_result));
+            return Err(ffmpeg_error(
+                "setting local protocol whitelist",
+                option_result,
+            ));
         }
 
-        let open_result = unsafe {
-            avformat_open_input(&mut format.0, path.as_ptr(), ptr::null(), &mut options)
-        };
+        let open_result =
+            unsafe { avformat_open_input(&mut format.0, path.as_ptr(), ptr::null(), &mut options) };
         unsafe { av_dict_free(&mut options) };
         if open_result < 0 {
             return Err(ffmpeg_error("opening media input", open_result));
@@ -167,7 +173,10 @@ impl<'a> FfmpegVideoDecoder<'a> {
 
         let info_result = unsafe { avformat_find_stream_info(format.0, ptr::null_mut()) };
         if info_result < 0 {
-            return Err(ffmpeg_error("reading media stream information", info_result));
+            return Err(ffmpeg_error(
+                "reading media stream information",
+                info_result,
+            ));
         }
 
         let mut decoder: *const AVCodec = ptr::null();
@@ -182,7 +191,10 @@ impl<'a> FfmpegVideoDecoder<'a> {
             )
         };
         if stream_index < 0 {
-            return Err(ffmpeg_error("finding a decodable video stream", stream_index));
+            return Err(ffmpeg_error(
+                "finding a decodable video stream",
+                stream_index,
+            ));
         }
         ensure!(!decoder.is_null(), "FFmpeg did not return a video decoder");
 
@@ -195,12 +207,17 @@ impl<'a> FfmpegVideoDecoder<'a> {
         );
 
         let mut codec = CodecContext(unsafe { avcodec_alloc_context3(decoder) });
-        ensure!(!codec.0.is_null(), "allocating FFmpeg decoder context failed");
+        ensure!(
+            !codec.0.is_null(),
+            "allocating FFmpeg decoder context failed"
+        );
 
-        let parameters_result =
-            unsafe { avcodec_parameters_to_context(codec.0, codec_parameters) };
+        let parameters_result = unsafe { avcodec_parameters_to_context(codec.0, codec_parameters) };
         if parameters_result < 0 {
-            return Err(ffmpeg_error("copying video stream parameters", parameters_result));
+            return Err(ffmpeg_error(
+                "copying video stream parameters",
+                parameters_result,
+            ));
         }
 
         if let Some(device) = hardware_device {
@@ -288,12 +305,14 @@ impl<'a> FfmpegVideoDecoder<'a> {
                 return Ok(None);
             }
             if receive_result != AVERROR_EAGAIN {
-                return Err(ffmpeg_error("receiving decoded video frame", receive_result));
+                return Err(ffmpeg_error(
+                    "receiving decoded video frame",
+                    receive_result,
+                ));
             }
 
             if self.packet_pending {
-                let send_result =
-                    unsafe { avcodec_send_packet(self.codec.0, self.packet.0) };
+                let send_result = unsafe { avcodec_send_packet(self.codec.0, self.packet.0) };
                 if send_result == 0 {
                     unsafe { av_packet_unref(self.packet.0) };
                     self.packet_pending = false;
@@ -311,8 +330,7 @@ impl<'a> FfmpegVideoDecoder<'a> {
 
             if self.demux_eof {
                 if !self.flush_sent {
-                    let flush_result =
-                        unsafe { avcodec_send_packet(self.codec.0, ptr::null()) };
+                    let flush_result = unsafe { avcodec_send_packet(self.codec.0, ptr::null()) };
                     if flush_result < 0 {
                         return Err(ffmpeg_error("flushing video decoder", flush_result));
                     }
@@ -346,8 +364,7 @@ impl<'a> FfmpegVideoDecoder<'a> {
 fn codec_supports_d3d11(codec: *const AVCodec) -> bool {
     let mut index = 0;
     loop {
-        let config: *const AVCodecHWConfig =
-            unsafe { avcodec_get_hw_config(codec, index) };
+        let config: *const AVCodecHWConfig = unsafe { avcodec_get_hw_config(codec, index) };
         if config.is_null() {
             return false;
         }
