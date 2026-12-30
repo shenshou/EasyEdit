@@ -64,7 +64,10 @@ const _: () = {
 /// !Send/!Sync is intentional: create, use, and destroy it on the media worker.
 pub(crate) struct FfmpegD3d11Device {
     reference: *mut AVBufferRef,
-    _lock_context: Box<ID3D11Multithread>,
+    // Store the COM interface address as an integer so the C callbacks can
+    // safely reach the free-threaded D3D11 interface without sharing a
+    // windows-rs !Send wrapper across FFmpeg decoder threads.
+    lock_context: Box<usize>,
     _thread_affinity: PhantomData<Rc<()>>,
 }
 
@@ -81,7 +84,7 @@ impl FfmpegD3d11Device {
 
         let mut owner = Self {
             reference,
-            _lock_context: Box::new(gpu.multithread().clone()),
+            lock_context: Box::new(gpu.multithread().clone().into_raw() as usize),
             _thread_affinity: PhantomData,
         };
 
@@ -100,8 +103,7 @@ impl FfmpegD3d11Device {
             "FFmpeg did not allocate its D3D11VA device context"
         );
 
-        let lock_context = (&mut *owner._lock_context as *mut ID3D11Multithread)
-            .cast::<c_void>();
+        let lock_context = (&mut *owner.lock_context as *mut usize).cast::<c_void>();
         unsafe {
             // Clone() AddRefs each COM object. into_raw() transfers those
             // independent references to FFmpeg's device-context destructor.
@@ -127,28 +129,50 @@ impl FfmpegD3d11Device {
 
 unsafe extern "C" fn d3d11_lock(lock_context: *mut c_void) {
     if !lock_context.is_null() {
-        // SAFETY: lock_context points to the stable Box owned by
-        // FfmpegD3d11Device. FFmpeg invokes this callback only while the
-        // AVHWDeviceContext is alive; Drop unreferences FFmpeg before the Box.
-        let multithread = unsafe { &*lock_context.cast::<ID3D11Multithread>() };
-        unsafe { multithread.Enter() };
+        // SAFETY: lock_context points to a stable Box<usize> owned by
+        // FfmpegD3d11Device. It contains an independently AddRef'd COM
+        // interface pointer. ID3D11Multithread is designed to serialize
+        // D3D11 context access across threads.
+        let interface = unsafe { *lock_context.cast::<usize>() as *mut c_void };
+        let vtable = unsafe { *interface.cast::<*const D3D11MultithreadVTable>() };
+        unsafe { ((*vtable).enter)(interface) };
     }
 }
 
 unsafe extern "C" fn d3d11_unlock(lock_context: *mut c_void) {
     if !lock_context.is_null() {
         // SAFETY: same lifetime and COM interface invariant as d3d11_lock.
-        let multithread = unsafe { &*lock_context.cast::<ID3D11Multithread>() };
-        unsafe { multithread.Leave() };
+        let interface = unsafe { *lock_context.cast::<usize>() as *mut c_void };
+        let vtable = unsafe { *interface.cast::<*const D3D11MultithreadVTable>() };
+        unsafe { ((*vtable).leave)(interface) };
     }
+}
+
+#[repr(C)]
+struct D3D11MultithreadVTable {
+    _query_interface: *const c_void,
+    _add_ref: *const c_void,
+    _release: *const c_void,
+    _get_multithread_protected: *const c_void,
+    _set_multithread_protected: *const c_void,
+    enter: unsafe extern "system" fn(this: *mut c_void),
+    leave: unsafe extern "system" fn(this: *mut c_void),
 }
 
 impl Drop for FfmpegD3d11Device {
     fn drop(&mut self) {
         if !self.reference.is_null() {
             // FFmpeg may still call the lock callbacks while destroying the
-            // device context, so keep _lock_context alive until after unref.
+            // device context, so keep lock_context and its COM reference alive
+            // until after av_buffer_unref has completed.
             unsafe { av_buffer_unref(&mut self.reference) };
+        }
+        let raw_lock_context = *self.lock_context as *mut c_void;
+        if !raw_lock_context.is_null() {
+            // SAFETY: this is the independent AddRef transferred into the
+            // Box<usize> at construction. The COM reference is released once,
+            // after FFmpeg can no longer invoke its callbacks.
+            drop(unsafe { ID3D11Multithread::from_raw(raw_lock_context) });
         }
     }
 }
