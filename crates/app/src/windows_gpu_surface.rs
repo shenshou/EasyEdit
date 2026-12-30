@@ -6,8 +6,8 @@ use std::{
 use anyhow::{Context as _, Result};
 use easyedit_media::MediaWorkerHandle;
 use gpui_kit::{
-    Bounds, DevicePixels, IntoElement, PlatformSurfaceAttachment, Point, WindowCompositionSurface,
-    canvas,
+    Bounds, DevicePixels, IntoElement, PlatformSurfaceAttachment, Point, Styled,
+    WindowCompositionSurface, canvas,
 };
 use windows::{
     Win32::{
