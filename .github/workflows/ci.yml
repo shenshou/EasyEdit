@@ -42,12 +42,23 @@ jobs:
           $destination = Join-Path $env:RUNNER_TEMP "ffmpeg-sdk"
           New-Item -ItemType Directory -Force -Path $destination | Out-Null
           Expand-Archive -Path $archive -DestinationPath $destination -Force
-          $sdk = Get-ChildItem -Path $destination -Directory -Recurse | Where-Object {
+          $candidates = @((Get-Item $destination)) + @(Get-ChildItem -Path $destination -Directory -Recurse)
+          $sdk = $candidates | Where-Object {
             (Test-Path (Join-Path $_.FullName "include/libavcodec/avcodec.h")) -and
             ((Test-Path (Join-Path $_.FullName "lib/avcodec.lib")) -or
-             (Test-Path (Join-Path $_.FullName "lib/x64/avcodec.lib")))
+             (Test-Path (Join-Path $_.FullName "lib/x64/avcodec.lib")) -or
+             (Test-Path (Join-Path $_.FullName "lib/amd64/avcodec.lib")))
           } | Select-Object -First 1
-          if (-not $sdk) { throw "Could not locate FFmpeg headers and MSVC import libraries in the SDK archive" }
+          if (-not $sdk) {
+            Get-ChildItem -Path $destination -Recurse -File | Select-Object -First 30 FullName
+            throw "Could not locate FFmpeg headers and MSVC import libraries in the SDK archive"
+          }
+          $ffmpeg = Join-Path $sdk.FullName "bin/ffmpeg.exe"
+          if (-not (Test-Path $ffmpeg)) { throw "FFmpeg CLI was not found in the shared SDK archive" }
+          $hwaccels = & $ffmpeg -hide_banner -hwaccels 2>&1
+          if ($LASTEXITCODE -ne 0 -or ($hwaccels -notmatch "d3d11va")) {
+            throw "The pinned FFmpeg SDK does not expose the D3D11VA hardware acceleration backend"
+          }
           "FFMPEG_DIR=$($sdk.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           $llvmBin = Join-Path $env:ProgramFiles "LLVM/bin"
           if (-not (Test-Path (Join-Path $llvmBin "libclang.dll"))) {
