@@ -24,8 +24,8 @@
 
 ## Phase 2 — 播放与预览技术验证
 
-- [ ] Prototype A：验证 GPUI Fast ExternalGpu + Windows DirectComposition 外部 GPU 表面（媒体 worker、COM Visual 封送与 UI wrapper 已接线；待 Windows 编译与运行验收）
-- [x] 锁定 FFmpeg 9.1 / `ffmpeg-sys-next` 9.1.1 为首选组合，并确认 FFMPEG_DIR / vcpkg / bindgen 构建机制与许可证边界（尚未添加依赖或验证 Windows SDK 构建）
+- [ ] Prototype A：验证 GPUI Fast ExternalGpu + Windows DirectComposition 外部 GPU 表面（Windows CI 的 GPUI Pre/Fast 编译与测试已通过；仍待目标 Windows 设备运行、跨设备 Visual/COM 生命周期与窗口关闭验收）
+- [x] 锁定 FFmpeg 9.1 / `ffmpeg-sys-next` 9.1.1 为首选组合，并确认 FFMPEG_DIR / vcpkg / bindgen 构建机制与许可证边界（已审计 D3D11VA 专用头文件未进入其 bindgen 输入；需在 media 私有模块补充窄范围 Rust FFI，尚未添加依赖或验证 Windows SDK 构建）
 - [ ] Prototype B：按 FFmpeg 9.1 自定义 D3D11VA Device 流程接入解码器，验证 AVFrame texture/array-slice 引用及 GPU 完成同步
 - [ ] FFmpeg 解码线程与有界帧队列
 - [ ] 时间戳驱动播放、Seek 和音视频同步

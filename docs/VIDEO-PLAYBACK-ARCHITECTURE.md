@@ -273,10 +273,6 @@ GPUI Fast 的 DynamicTexture 能避免每帧重建图集纹理，但 Windows D3D
 - 将 D3D11VA 帧交给 D3D11 Video Processor 或 shader；输出到 composition swap chain。
 - 记录是否发生 CPU readback、GPU copy、Present 等待和帧队列积压。
 
-- 解码 SDR NV12 样本。
-- 将 D3D11VA 帧交给 D3D11 Video Processor 或 shader。
-- 输出到 composition swap chain。
-- 记录是否发生 CPU readback、GPU copy、Present 等待和帧队列积压。
 
 ### Prototype C：播放器行为
 - 连续播放、暂停、逐帧、反复 Seek、快速拖动播放头。
@@ -307,3 +303,35 @@ GPUI Fast 的 DynamicTexture 能避免每帧重建图集纹理，但 Windows D3D
 ### 当前集成边界
 
 该 worker 已接入 GPUI Fast 预览 Surface：窗口线程创建独立 UI wrapper Visual，接收并解封送 media child Visual；布局尺寸变化通过 Resize 命令发送到 worker。worker 的启动、失败事件、显式重建和 join-on-drop 已接入应用状态。当前 worker 只负责静态测试帧与 surface 生命周期，不包含 FFmpeg、视频处理器、音频、播放时钟或解码队列。Windows 编译与真实设备运行仍待验证；窗口关闭时 GPUI composition 与 view 的最终析构顺序仍需实机确认，不能仅凭 Rust 字段顺序推断平台 attachment 已先从窗口树摘除。
+
+
+### FFmpeg Rust 绑定的 D3D11VA 头文件覆盖审计（2026-12-30）
+
+已对比三个 Rust 绑定候选的实际源码，而不只依据 crate 描述中的“支持 D3D11VA”：
+
+| 候选 | 当前 FFmpeg 范围 | D3D11VA 情况 | 结论 |
+|---|---|---|---|
+| `ffmpeg-sys-next 9.1.1` | 对齐 FFmpeg 9.1 | 具有底层 `AVHWDeviceContext`、`AVBufferRef`、`AVFrame` 等通用绑定；其 bindgen 输入列表没有直接包含 `libavutil/hwcontext_d3d11va.h` 或 `libavcodec/d3d11va.h` | **保留为首选底层绑定**；D3D11VA 专用结构需在 EasyEdit 内增加窄范围 Rust FFI 定义/绑定 |
+| `nxtmpeg 0.1.1` | FFmpeg 6、7、8 | 声明有 `d3d11va` feature，但未提供 FFmpeg 9.x 支持证据 | 不采用，版本范围不匹配 |
+| `ffmpeg-the-third 6.0.0+ffmpeg-9.0` | README 声明 FFmpeg 5.1–9.0 | 其配套 sys crate 的 bindgen 输入同样未包含 D3D11VA 专用头文件；不能仅凭“FFmpeg 9.0 compatible”推断已经暴露 D3D11VA Rust 类型 | 不作为 FFmpeg 9.1 主绑定 |
+
+源码审计发现：
+
+- `ffmpeg-sys-next 9.1.1` 的 `build.rs` 有 `build-lib-d3d11va`，但它是**从源码构建 FFmpeg 时启用 FFmpeg D3D11VA 编译能力**的构建选项，不等于生成了 D3D11VA 结构体的 Rust 绑定。
+- 该 crate 的 bindgen 输入包含通用 `libavutil/hwcontext.h`、`libavcodec/avcodec.h` 等头文件，但没有把 `hwcontext_d3d11va.h` / `d3d11va.h` 加入绑定输入。
+- FFmpeg 9.1 的 `AVD3D11VADeviceContext` 布局包含四个 D3D11 COM 接口指针、递归锁回调与 lock context、`BindFlags` 和 `MiscFlags`。结构布局必须以锁定的 FFmpeg 9.1 SDK 头文件为准。
+- 普通 D3D11VA 解码帧从 `AVFrame.data[0]` 和 `AVFrame.data[1]` 取得 texture 与 array slice；不能把普通帧的 `AVBufferRef.data` 当成 `AVD3D11FrameDescriptor`。
+- FFmpeg 设备上下文销毁时会释放其持有的 COM 接口。EasyEdit 必须为交接给 FFmpeg 的每个 COM 接口提供独立 AddRef 引用，并明确转移该引用的所有权。
+- FFmpeg 的 D3D11VA `lock/unlock` 回调需要递归锁。EasyEdit 应让它们与应用侧 Immediate Context 操作共用同一个 `ID3D11Multithread.Enter/Leave` 临界区；该锁只解决 D3D11 context 访问，不替代解码状态、帧队列或 GPU 完成同步。
+
+**实现选择：**继续使用 `ffmpeg-sys-next = 9.1.1` 访问通用 FFmpeg API；在 `easyedit-media` 的 Windows 私有模块中，对 FFmpeg 9.1 头文件未被该 crate 暴露的 D3D11VA 结构做最小化、版本锁定的 `#[repr(C)]` Rust FFI 定义。该模块只允许在固定 FFmpeg 9.1 SDK 下构建，并加入结构大小/字段偏移验证；不引入 C++ bridge，也不把原始 FFmpeg 指针暴露到 app/UI crate。若后续升级 FFmpeg 主/次版本，必须重新审计结构布局与绑定生成范围。
+
+这项审计不代表已完成解码接入；Cargo 依赖、FFmpeg SDK 配置、D3D11VA device init、真实帧读取和视频处理器输出仍待实现。
+
+审计来源：
+- FFmpeg 9.1 D3D11VA header： https://github.com/FFmpeg/FFmpeg/blob/release/9.1/libavutil/hwcontext_d3d11va.h
+- FFmpeg 9.1 generic hardware context API： https://github.com/FFmpeg/FFmpeg/blob/release/9.1/libavutil/hwcontext.h
+- `ffmpeg-sys-next 9.1.1` crate metadata/source： https://docs.rs/crate/ffmpeg-sys-next/9.1.1
+- `ffmpeg-sys-next` binding generator source： https://github.com/zmwangx/rust-ffmpeg-sys/blob/master/build.rs
+- `nxtmpeg 0.1.1` supported FFmpeg versions/features： https://docs.rs/crate/nxtmpeg/0.1.1
+- `ffmpeg-the-third` supported versions/source： https://github.com/shssoichiro/ffmpeg-the-third
