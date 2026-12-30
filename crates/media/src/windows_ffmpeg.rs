@@ -11,7 +11,7 @@ use std::{
     rc::Rc,
 };
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Result, bail, ensure};
 use ffmpeg_sys_next::{
     AVBufferRef, AVHWDeviceContext, AVHWDeviceType, av_buffer_unref,
     av_hwdevice_ctx_alloc, av_hwdevice_ctx_init,

@@ -274,6 +274,18 @@ fn run_worker(
     let (gpu, composition, swap_chain, visual, marshaled_visual) =
         create_worker_surface(width, height)?;
 
+    // The FFmpeg D3D11VA device is optional at runtime. A driver without a
+    // compatible hardware decoder must not prevent the preview surface from
+    // starting; playback will use its software-decoding fallback instead.
+    #[cfg(feature = "ffmpeg-native")]
+    let ffmpeg_device = match crate::windows_ffmpeg::FfmpegD3d11Device::new(&gpu) {
+        Ok(device) => Some(device),
+        Err(error) => {
+            eprintln!("EasyEdit FFmpeg D3D11VA initialization unavailable: {error:#}");
+            None
+        }
+    };
+
     if events
         .send(MediaWorkerEvent::Ready(marshaled_visual))
         .is_err()
@@ -308,6 +320,12 @@ fn run_worker(
             Ok(MediaWorkerCommand::Shutdown) | Err(_) => break,
         }
     }
+
+    // FFmpeg must release its hardware-device references before the D3D11
+    // device owner is destroyed. This also releases the shared lock callback
+    // context while its ID3D11Multithread interface is still valid.
+    #[cfg(feature = "ffmpeg-native")]
+    drop(ffmpeg_device);
 
     // Make destruction order explicit: detach visual content before releasing
     // the swap chain and its owning D3D11 device.
