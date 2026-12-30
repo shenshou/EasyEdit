@@ -79,7 +79,7 @@ impl MediaGpuDevice {
             .cast()
             .context("D3D11 multithread interface is unavailable")?;
         unsafe {
-            multithread.SetMultithreadProtected(true);
+            let _previous_protection = multithread.SetMultithreadProtected(true);
             anyhow::ensure!(
                 multithread.GetMultithreadProtected().as_bool(),
                 "D3D11 multithread protection could not be enabled"

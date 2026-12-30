@@ -277,13 +277,18 @@ impl PlatformSurfaceAttachment for WindowsExternalGpuSurface {
 }
 
 /// Positions the external visual from the actual GPUI layout bounds.
-pub fn host(surface: Rc<std::cell::RefCell<Option<WindowCompositionSurface>>>) -> impl IntoElement {
+pub fn host(
+    surface: Rc<std::cell::RefCell<Option<WindowCompositionSurface>>>,
+    attachment: Option<Rc<WindowsExternalGpuSurface>>,
+) -> impl IntoElement {
     canvas(
         move |bounds, window, _| {
-            if let Some(surface) = surface.borrow().as_ref() {
-                if !surface.is_faulted() {
-                    if let Err(error) = surface.platform_surface().and_then(|attachment| {
-                        attachment.set_bounds(bounds.to_device_pixels(window.scale_factor()))
+            if let (Some(surface), Some(attachment)) =
+                (surface.borrow().as_ref(), attachment.as_ref())
+            {
+                if !attachment.is_faulted() {
+                    if let Err(error) = surface.platform_surface().and_then(|platform_surface| {
+                        platform_surface.set_bounds(bounds.to_device_pixels(window.scale_factor()))
                     }) {
                         eprintln!("EasyEdit preview surface bounds update failed: {error}");
                     }

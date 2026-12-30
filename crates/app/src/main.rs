@@ -6,6 +6,7 @@ compile_error!("Select a GPUI backend: gpui-pre or gpui-fast.");
 
 use std::path::PathBuf;
 
+#[cfg(all(target_os = "windows", feature = "gpui-fast"))]
 use anyhow::Context as _;
 
 #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
@@ -34,7 +35,9 @@ struct EasyEditApp {
     _import_task: Option<Task<()>>,
     import_cancellation: Option<ProbeCancellation>,
     preview_status: String,
+    #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
     preview_attempted: bool,
+    #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
     preview_retry_requested: bool,
     #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
     preview_worker_starting: bool,
@@ -203,7 +206,10 @@ impl EasyEditApp {
 
     #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
     fn preview_surface_element(&self) -> impl IntoElement {
-        windows_gpu_surface::host(self.preview_surface.clone())
+        windows_gpu_surface::host(
+            self.preview_surface.clone(),
+            self.preview_attachment.clone(),
+        )
     }
 
     #[cfg(not(all(target_os = "windows", feature = "gpui-fast")))]
@@ -505,7 +511,9 @@ fn main() {
                 _import_task: None,
                 import_cancellation: None,
                 preview_status: "等待初始化外部 GPU 表面".to_owned(),
+                #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
                 preview_attempted: false,
+                #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
                 preview_retry_requested: false,
                 #[cfg(all(target_os = "windows", feature = "gpui-fast"))]
                 preview_worker_starting: false,
