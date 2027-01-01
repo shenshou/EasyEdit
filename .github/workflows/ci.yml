@@ -1,0 +1,104 @@
+name: Windows CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Check and test (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Install pinned FFmpeg 9.1 SDK (CI-only GPL shared build)
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP "ffmpeg-9.1-full_build-shared.zip"
+          $url = "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-full_build-shared.zip"
+          $expected = "d010a19b78d5eae62dca8d4c7f195acd56dae8ed6fb85f72821edd9437da2898"
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          $actual = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "FFmpeg SDK SHA-256 mismatch: $actual" }
+          $destination = Join-Path $env:RUNNER_TEMP "ffmpeg-sdk"
+          New-Item -ItemType Directory -Force -Path $destination | Out-Null
+          Expand-Archive -Path $archive -DestinationPath $destination -Force
+          $candidates = @((Get-Item $destination)) + @(Get-ChildItem -Path $destination -Directory -Recurse)
+          $sdk = $candidates | Where-Object {
+            (Test-Path (Join-Path $_.FullName "include/libavcodec/avcodec.h")) -and
+            ((Test-Path (Join-Path $_.FullName "lib/avcodec.lib")) -or
+             (Test-Path (Join-Path $_.FullName "lib/x64/avcodec.lib")) -or
+             (Test-Path (Join-Path $_.FullName "lib/amd64/avcodec.lib")))
+          } | Select-Object -First 1
+          if (-not $sdk) {
+            Get-ChildItem -Path $destination -Recurse -File | Select-Object -First 30 FullName
+            throw "Could not locate FFmpeg headers and MSVC import libraries in the SDK archive"
+          }
+          $ffmpeg = Join-Path $sdk.FullName "bin/ffmpeg.exe"
+          if (-not (Test-Path $ffmpeg)) { throw "FFmpeg CLI was not found in the shared SDK archive" }
+          $hwaccels = & $ffmpeg -hide_banner -hwaccels 2>&1
+          $hwaccelsText = $hwaccels -join [Environment]::NewLine
+          Write-Host $hwaccelsText
+          if ($LASTEXITCODE -ne 0 -or $hwaccelsText -notmatch "(?i)d3d11va") {
+            throw "The pinned FFmpeg SDK does not expose the D3D11VA hardware acceleration backend"
+          }
+          "FFMPEG_DIR=$($sdk.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $bin = Join-Path $sdk.FullName "bin"
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          $sample = Join-Path $env:RUNNER_TEMP "easyedit-ffmpeg-sample.mp4"
+          & $ffmpeg -hide_banner -loglevel error -f lavfi -i "testsrc=size=160x90:rate=24" -t 1 -c:v mpeg4 -q:v 5 -pix_fmt yuv420p -threads 1 -y $sample
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $sample)) { throw "Could not generate the FFmpeg software-decode test sample" }
+          "EASYEDIT_TEST_VIDEO=$sample" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $llvmBin = Join-Path $env:ProgramFiles "LLVM/bin"
+          if (-not (Test-Path (Join-Path $llvmBin "libclang.dll"))) {
+            choco install llvm --yes --no-progress
+          }
+          if (-not (Test-Path (Join-Path $llvmBin "libclang.dll"))) { throw "LLVM libclang.dll was not found" }
+          "LIBCLANG_PATH=$llvmBin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $llvmBin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify toolchain
+        run: |
+          rustc --version
+          cargo --version
+          cmake --version
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Check workspace
+        run: cargo check --workspace --all-targets
+
+      - name: Check GPUI Fast backend
+        run: cargo check -p easyedit-app --no-default-features --features gpui-fast
+
+      - name: Check FFmpeg D3D11VA bindings
+        run: cargo check -p easyedit-media --features ffmpeg-native
+
+      - name: Test FFmpeg software demux and decode
+        run: cargo test -p easyedit-media --features ffmpeg-native
+
+      - name: Run tests
+        run: cargo test --workspace

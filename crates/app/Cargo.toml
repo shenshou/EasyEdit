@@ -1,0 +1,33 @@
+[package]
+name = "easyedit-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "easyedit"
+path = "src/main.rs"
+
+[features]
+default = ["gpui-pre"]
+gpui-pre = ["gpui-kit/gpui-pre"]
+gpui-fast = ["gpui-kit/gpui-fast"]
+ffmpeg-native = ["easyedit-media/ffmpeg-native"]
+
+[dependencies]
+gpui-kit = { version = "=1.1.0", default-features = false, features = ["component", "assets", "x11", "web-threads"] }
+anyhow = { workspace = true }
+easyedit-core = { path = "../core" }
+easyedit-media = { path = "../media" }
+easyedit-portable = { path = "../portable" }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_DirectComposition",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+] }
