@@ -8,14 +8,13 @@ use std::mem::ManuallyDrop;
 use anyhow::{Context as _, Result, ensure};
 use windows::{
     Win32::{
-        Foundation::BOOL,
         Graphics::{
             Direct3D11::{
                 D3D11_QUERY_DESC, D3D11_QUERY_EVENT, D3D11_TEX2D_VPIV, D3D11_TEX2D_VPOV,
                 D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE, D3D11_VIDEO_PROCESSOR_CONTENT_DESC,
                 D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0,
                 D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0,
-                D3D11_VIDEO_PROCESSOR_STREAM, D3D11_VIDEO_USAGE_PLAYBACK,
+                D3D11_VIDEO_PROCESSOR_STREAM, D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
                 D3D11_VPIV_DIMENSION_TEXTURE2D, D3D11_VPOV_DIMENSION_TEXTURE2D, ID3D11Query,
                 ID3D11Texture2D, ID3D11VideoContext, ID3D11VideoDevice, ID3D11VideoProcessor,
                 ID3D11VideoProcessorEnumerator,
@@ -23,7 +22,7 @@ use windows::{
             Dxgi::{Common::DXGI_RATIONAL, DXGI_PRESENT, IDXGISwapChain1},
         },
     },
-    core::Interface,
+    core::{BOOL, Interface},
 };
 
 use crate::{MediaGpuDevice, windows_decoder::DecodedVideoFrame};
@@ -73,7 +72,7 @@ impl VideoFramePresenter {
             },
             OutputWidth: output_width,
             OutputHeight: output_height,
-            Usage: D3D11_VIDEO_USAGE_PLAYBACK,
+            Usage: D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
         };
         let enumerator = unsafe { video_device.CreateVideoProcessorEnumerator(&content) }
             .context("creating D3D11 video processor enumerator")?;
