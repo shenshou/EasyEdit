@@ -16,9 +16,9 @@ use windows::{
                 D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0,
                 D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0,
                 D3D11_VIDEO_PROCESSOR_STREAM, D3D11_VIDEO_USAGE_PLAYBACK,
-                D3D11_VPIV_DIMENSION_TEXTURE2D, D3D11_VPOV_DIMENSION_TEXTURE2D,
-                ID3D11Query, ID3D11Texture2D, ID3D11VideoContext, ID3D11VideoDevice,
-                ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator,
+                D3D11_VPIV_DIMENSION_TEXTURE2D, D3D11_VPOV_DIMENSION_TEXTURE2D, ID3D11Query,
+                ID3D11Texture2D, ID3D11VideoContext, ID3D11VideoDevice, ID3D11VideoProcessor,
+                ID3D11VideoProcessorEnumerator,
             },
             Dxgi::{Common::DXGI_RATIONAL, DXGI_PRESENT, IDXGISwapChain1},
         },
@@ -50,17 +50,27 @@ impl VideoFramePresenter {
             input_width > 0 && input_height > 0 && output_width > 0 && output_height > 0,
             "video processor dimensions must be non-zero"
         );
-        let video_device: ID3D11VideoDevice = gpu.device().cast()
+        let video_device: ID3D11VideoDevice = gpu
+            .device()
+            .cast()
             .context("D3D11 video device interface is unavailable")?;
-        let video_context: ID3D11VideoContext = gpu.immediate_context().cast()
+        let video_context: ID3D11VideoContext = gpu
+            .immediate_context()
+            .cast()
             .context("D3D11 video context interface is unavailable")?;
 
         let content = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
             InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
-            InputFrameRate: DXGI_RATIONAL { Numerator: 30, Denominator: 1 },
+            InputFrameRate: DXGI_RATIONAL {
+                Numerator: 30,
+                Denominator: 1,
+            },
             InputWidth: input_width,
             InputHeight: input_height,
-            OutputFrameRate: DXGI_RATIONAL { Numerator: 30, Denominator: 1 },
+            OutputFrameRate: DXGI_RATIONAL {
+                Numerator: 30,
+                Denominator: 1,
+            },
             OutputWidth: output_width,
             OutputHeight: output_height,
             Usage: D3D11_VIDEO_USAGE_PLAYBACK,
@@ -70,7 +80,14 @@ impl VideoFramePresenter {
         let processor = unsafe { video_device.CreateVideoProcessor(&enumerator, 0) }
             .context("creating D3D11 video processor")?;
 
-        Ok(Self { video_device, video_context, enumerator, processor, output_width, output_height })
+        Ok(Self {
+            video_device,
+            video_context,
+            enumerator,
+            processor,
+            output_width,
+            output_height,
+        })
     }
 
     /// Queue one hardware frame into the composition swap chain. The returned
@@ -81,10 +98,17 @@ impl VideoFramePresenter {
         swap_chain: &IDXGISwapChain1,
         frame: DecodedVideoFrame<'a>,
     ) -> Result<InFlightVideoFrame<'a>> {
-        ensure!(frame.width > 0 && frame.height > 0, "decoded frame dimensions are invalid");
-        let (texture_pointer, array_slice) = frame.d3d11_texture()
+        ensure!(
+            frame.width > 0 && frame.height > 0,
+            "decoded frame dimensions are invalid"
+        );
+        let (texture_pointer, array_slice) = frame
+            .d3d11_texture()
             .context("Video Processor requires a D3D11 hardware-decoded frame")?;
-        ensure!(array_slice <= u32::MAX as usize, "D3D11 array slice is out of range");
+        ensure!(
+            array_slice <= u32::MAX as usize,
+            "D3D11 array slice is out of range"
+        );
 
         // Borrow AVFrame.data[0]; the AVFrame clone moved into InFlightVideoFrame
         // owns the texture reference and prevents the decoder surface being reused.
@@ -96,13 +120,19 @@ impl VideoFramePresenter {
             FourCC: 0,
             ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
             Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
-                Texture2D: D3D11_TEX2D_VPIV { MipSlice: 0, ArraySlice: array_slice as u32 },
+                Texture2D: D3D11_TEX2D_VPIV {
+                    MipSlice: 0,
+                    ArraySlice: array_slice as u32,
+                },
             },
         };
         let mut input_view = None;
         unsafe {
             self.video_device.CreateVideoProcessorInputView(
-                texture, &self.enumerator, &input_desc, Some(&mut input_view),
+                texture,
+                &self.enumerator,
+                &input_desc,
+                Some(&mut input_view),
             )?;
         }
         let input_view = input_view.context("creating D3D11 video processor input view")?;
@@ -118,7 +148,10 @@ impl VideoFramePresenter {
         let mut output_view = None;
         unsafe {
             self.video_device.CreateVideoProcessorOutputView(
-                &back_buffer, &self.enumerator, &output_desc, Some(&mut output_view),
+                &back_buffer,
+                &self.enumerator,
+                &output_desc,
+                Some(&mut output_view),
             )?;
         }
         let output_view = output_view.context("creating D3D11 video processor output view")?;
@@ -129,25 +162,37 @@ impl VideoFramePresenter {
             ..Default::default()
         };
         let blit_result = gpu.with_immediate_context(|_| unsafe {
-            self.video_context.VideoProcessorBlt(&self.processor, &output_view, 0, &[stream])
+            self.video_context
+                .VideoProcessorBlt(&self.processor, &output_view, 0, &[stream])
         });
         // The generated projection wraps this COM field in ManuallyDrop.
         drop(ManuallyDrop::into_inner(std::mem::replace(
-            &mut stream.pInputSurface, ManuallyDrop::new(None),
+            &mut stream.pInputSurface,
+            ManuallyDrop::new(None),
         )));
         blit_result.context("converting decoded frame with D3D11 VideoProcessorBlt")?;
 
-        let query_desc = D3D11_QUERY_DESC { Query: D3D11_QUERY_EVENT, MiscFlags: 0 };
+        let query_desc = D3D11_QUERY_DESC {
+            Query: D3D11_QUERY_EVENT,
+            MiscFlags: 0,
+        };
         let mut query = None;
-        unsafe { gpu.device().CreateQuery(&query_desc, Some(&mut query))?; }
+        unsafe {
+            gpu.device().CreateQuery(&query_desc, Some(&mut query))?;
+        }
         let query: ID3D11Query = query.context("creating D3D11 frame completion query")?;
         gpu.with_immediate_context(|context| unsafe {
             context.End(&query);
             context.Flush();
         });
-        unsafe { swap_chain.Present(0, DXGI_PRESENT(0)).ok()?; }
+        unsafe {
+            swap_chain.Present(0, DXGI_PRESENT(0)).ok()?;
+        }
 
-        Ok(InFlightVideoFrame { _frame: frame, query })
+        Ok(InFlightVideoFrame {
+            _frame: frame,
+            query,
+        })
     }
 
     pub(crate) fn output_size(&self) -> (u32, u32) {
@@ -172,7 +217,8 @@ impl InFlightVideoFrame<'_> {
                 std::mem::size_of::<BOOL>() as u32,
                 1,
             )
-        }).context("polling D3D11 frame completion query")?;
+        })
+        .context("polling D3D11 frame completion query")?;
         Ok(completed.as_bool())
     }
 }
